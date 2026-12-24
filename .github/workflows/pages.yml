@@ -1,0 +1,44 @@
+# Builds the site with its live demo and publishes it to https://shizukaprotect.github.io/sentineld/
+# One-time setup: make the repository public (or use a paid plan), then choose
+# Settings → Pages → Source: "GitHub Actions", and run this workflow from the Actions tab.
+name: pages
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "sentineld/**", "docs/assets/**", "scripts/build-site.py", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/build-site.py --out _site
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5

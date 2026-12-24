@@ -6,6 +6,8 @@
 
 **Python 3.9+**  ·  **Yalnızca standart kütüphane**  ·  **15 ajan**  ·  **Varsayılan olarak pasif**  ·  **MIT**
 
+### [Canlı demoyu dene →](https://shizukaprotect.github.io/sentineld/tr/)
+
 [İş başında](#is-basinda) · [Öne çıkanlar](#one-cikanlar) · [Kurulum](#kurulum) · [Kullanım](#kullanim) · [Canlı izleme](#canli-izleme) · [Ajanlar](#ajanlar) · [Ölçümler](#olcumler) · [Sınırlar](#sinirlar) · [Değişiklikler](CHANGELOG.md)
 
 [![CI](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml/badge.svg)](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml)

@@ -6,6 +6,8 @@
 
 **Python 3.9+**  ·  **Standard library only**  ·  **15 agents**  ·  **Passive by default**  ·  **MIT**
 
+### [Try the live demo →](https://shizukaprotect.github.io/sentineld/)
+
 [In action](#in-action) · [Highlights](#highlights) · [Install](#install) · [Use](#use) · [Monitoring](#monitoring) · [Agents](#agents) · [Measured](#measured) · [Limits](#limits) · [Changelog](CHANGELOG.md)
 
 [![CI](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml/badge.svg)](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml)
