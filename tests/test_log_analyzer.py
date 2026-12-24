@@ -1,7 +1,6 @@
 from datetime import datetime, timezone, timedelta
 
 from sentineld.log_analyzer import LogAnalyzer, parse_line, LogEvent
-from sentineld.signatures import Severity
 
 
 # Real access logs URL-encode spaces in the request line, so the path is a single

@@ -98,7 +98,9 @@ def _processes() -> List[str]:
     cmds: List[str] = []
     try:
         import psutil  # type: ignore
-        for p in psutil.process_iter(["cmdline"]):
+        for p in psutil.process_iter(["pid", "cmdline"]):
+            if p.info["pid"] == os.getpid():
+                continue  # our own arguments may name a tool
             cl = p.info.get("cmdline") or []
             if cl:
                 cmds.append(" ".join(cl))
@@ -108,7 +110,7 @@ def _processes() -> List[str]:
     proc_root = Path("/proc")
     if proc_root.is_dir():
         for pid_dir in proc_root.iterdir():
-            if not pid_dir.name.isdigit():
+            if not pid_dir.name.isdigit() or int(pid_dir.name) == os.getpid():
                 continue
             try:
                 raw = (pid_dir / "cmdline").read_bytes()

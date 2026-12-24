@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import socket
 import threading
-import time
 from datetime import datetime, timezone
 from typing import Callable, Iterable, List, Optional
 
@@ -56,6 +55,8 @@ class NetSentry:
       banners    : {port: bytes} overriding/extending the defaults; pass {} to
                    send nothing.
       backlog    : listen backlog per socket.
+      max_events : how many recent events to keep in memory; offenders() still
+                   counts every connection.
     """
 
     def __init__(
@@ -65,6 +66,7 @@ class NetSentry:
         bind_host: str = "0.0.0.0",
         banners: Optional[dict] = None,
         backlog: int = 16,
+        max_events: int = 10_000,
     ):
         self.ports = list(dict.fromkeys(int(p) for p in ports))
         self.on_event = on_event
@@ -77,7 +79,10 @@ class NetSentry:
         self._threads: List[threading.Thread] = []
         self._socks: List[socket.socket] = []
         self._running = False
+        self.max_events = max(1, max_events)
         self.events: List[dict] = []
+        self.total_events = 0
+        self._counts: dict = {}
         self._lock = threading.Lock()
 
     # -- lifecycle --------------------------------------------------------- #
@@ -87,14 +92,16 @@ class NetSentry:
         self._running = True
         bound: List[int] = []
         for port in self.ports:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 s.bind((self.bind_host, port))
                 s.listen(self.backlog)
                 s.settimeout(1.0)
+                port = s.getsockname()[1]   # resolves port 0 to the real one
             except OSError:
                 # Port in use or not permitted — skip it, keep the rest.
+                s.close()
                 continue
             self._socks.append(s)
             t = threading.Thread(target=self._serve, args=(s, port), daemon=True)
@@ -133,6 +140,7 @@ class NetSentry:
             except OSError:
                 break
             with conn:
+                conn.settimeout(2.0)   # a stalled client must not block the port
                 banner = self.banners.get(port)
                 sent = False
                 if banner:
@@ -153,6 +161,10 @@ class NetSentry:
         }
         with self._lock:
             self.events.append(event)
+            if len(self.events) > self.max_events:
+                del self.events[0]
+            self.total_events += 1
+            self._counts[addr[0]] = self._counts.get(addr[0], 0) + 1
         if self.on_event:
             try:
                 self.on_event(event)
@@ -163,9 +175,7 @@ class NetSentry:
     # -- reporting --------------------------------------------------------- #
 
     def offenders(self) -> dict:
-        """Return {src_ip: hit_count} across all recorded events."""
-        counts: dict = {}
+        """Return {src_ip: hit_count} across every connection seen."""
         with self._lock:
-            for e in self.events:
-                counts[e["src_ip"]] = counts.get(e["src_ip"], 0) + 1
+            counts = dict(self._counts)
         return dict(sorted(counts.items(), key=lambda t: t[1], reverse=True))

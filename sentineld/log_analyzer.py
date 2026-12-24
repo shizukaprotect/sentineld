@@ -31,10 +31,14 @@ from .signatures import Finding, Severity, scan_payload
 # 127.0.0.1 - - [10/Oct/2026:13:55:36 +0300] "GET /x?y=1 HTTP/1.1" 200 1234 "ref" "ua"
 _COMBINED = re.compile(
     r'(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<time>[^\]]+)\]\s+'
-    r'"(?P<method>[A-Z]+)\s+(?P<path>\S+)\s+(?P<proto>[^"]+)"\s+'
+    r'"(?P<request>(?:[^"\\]|\\.)*)"\s+'
     r'(?P<status>\d{3})\s+(?P<size>\S+)'
-    r'(?:\s+"(?P<referer>[^"]*)"\s+"(?P<ua>[^"]*)")?'
+    r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)")?'
 )
+# "METHOD target HTTP/x" — the target may hold raw spaces when a client sends them.
+_REQUEST = re.compile(r"(?P<method>[A-Za-z]+)\s+(?P<path>\S.*?)(?:\s+HTTP/[\d.]+)?$")
+# Apache/Nginx escape quotes, backslashes and control bytes inside quoted fields.
+_LOG_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|(["\\]))')
 
 _TIME_FMT = "%d/%b/%Y:%H:%M:%S %z"
 
@@ -74,7 +78,7 @@ class LogEvent:
     status: int
     size: int
     referer: str = ""
-    ua: str = ""
+    ua: Optional[str] = ""   # None: the log format does not record user-agents
     raw: str = ""
 
 
@@ -87,8 +91,16 @@ class _IpState:
     attack_hits: int = 0
 
 
+def _unescape(value: str) -> str:
+    return _LOG_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], value)
+
+
 def parse_line(line: str) -> Optional[LogEvent]:
-    """Parse one Combined/Common log line into a :class:`LogEvent`, or None."""
+    """Parse one Combined/Common log line into a :class:`LogEvent`, or None.
+
+    A malformed request line (e.g. a TLS handshake sent to an HTTP port) still
+    yields an event, with an empty ``method`` and the raw text as ``path``.
+    """
     m = _COMBINED.match(line.strip())
     if not m:
         return None
@@ -101,15 +113,17 @@ def parse_line(line: str) -> Optional[LogEvent]:
         size = int(gd["size"]) if gd["size"] not in ("-", None) else 0
     except ValueError:
         size = 0
+    request = _unescape(gd["request"])
+    rm = _REQUEST.match(request)
     return LogEvent(
         ip=gd["ip"],
         time=ts,
-        method=gd["method"],
-        path=gd["path"],
+        method=rm["method"] if rm else "",
+        path=rm["path"] if rm else request,
         status=int(gd["status"]),
         size=size,
-        referer=gd.get("referer") or "",
-        ua=gd.get("ua") or "",
+        referer=_unescape(gd["referer"] or ""),
+        ua=None if gd["ua"] is None else _unescape(gd["ua"]),
         raw=line.rstrip("\n"),
     )
 
@@ -138,6 +152,8 @@ class LogAnalyzer:
         self._state: dict[str, _IpState] = defaultdict(_IpState)
         self._emitted_burst: set[str] = set()
         self.findings: List[Finding] = []
+        self.parsed_lines = 0
+        self.unparsed_lines = 0   # non-blank lines in neither log format
 
     # -- ingestion --------------------------------------------------------- #
 
@@ -146,7 +162,10 @@ class LogAnalyzer:
         for line in lines:
             ev = parse_line(line)
             if ev is not None:
+                self.parsed_lines += 1
                 new += self.feed_event(ev)
+            elif line.strip():
+                self.unparsed_lines += 1
         return new
 
     def feed_event(self, ev: LogEvent) -> List[Finding]:
@@ -158,23 +177,33 @@ class LogAnalyzer:
             st.status_404 += 1
 
         # 1. automation UA
-        ua_l = ev.ua.lower()
+        ua_l = (ev.ua or "").lower()
         for needle, sev, desc in _AUTOMATION_UA:
             if needle in ua_l:
                 new.append(self._find(ev, "recon", f"automation_ua:{needle}", sev,
                                       f"{desc} (UA={ev.ua!r})"))
                 break
         else:
-            if not ev.ua or _BARE_UA.match(ev.ua):
+            # Servers log an absent header as "-".
+            if ev.ua is not None and (ev.ua in ("", "-") or _BARE_UA.match(ev.ua)):
                 new.append(self._find(ev, "recon", "bare_or_missing_ua", Severity.LOW,
                                       "Missing or bare 'Mozilla/5.0' UA — common for scripted clients."))
 
-        # 2. payload in path/query
-        for f in scan_payload(ev.path, where="path"):
-            st.attack_hits += 1
-            f.evidence = f.evidence or ev.path[:120]
-            f.tags = f.tags + [f"ip:{ev.ip}"]
-            new.append(f)
+        # 2. payload in path/query, referer or user-agent
+        if not ev.method and ev.path not in ("", "-"):
+            new.append(self._find(ev, "recon", "malformed_request", Severity.LOW,
+                                  "Request line is not valid HTTP — protocol probe or fuzzer."))
+        for where, value in (("path", ev.path), ("referer", ev.referer), ("user-agent", ev.ua)):
+            if not value or value == "-":
+                continue
+            for f in scan_payload(value, where=where):
+                # Raw bytes in a malformed line are not evasion of anything.
+                if where == "path" and not ev.method and f.category == "evasion":
+                    continue
+                st.attack_hits += 1
+                f.evidence = f.evidence or value[:120]
+                f.tags = f.tags + [f"ip:{ev.ip}"]
+                new.append(f)
 
         # 3. burst detection
         if ev.time is not None:
@@ -194,23 +223,27 @@ class LogAnalyzer:
     # -- reporting --------------------------------------------------------- #
 
     def summary(self) -> List[Finding]:
-        """Finalise cumulative per-IP findings (enumeration spread) and return
-        the full de-duplicated finding list, highest severity first."""
+        """Return the de-duplicated findings plus the cumulative per-IP ones
+        (enumeration spread), highest severity first. Safe to call repeatedly."""
+        unique: dict[tuple, Finding] = {}
+        for f in self.findings:
+            unique.setdefault((f.category, f.technique, f.where, f.evidence, tuple(f.tags)), f)
+        report = list(unique.values())
         for ip, st in self._state.items():
             if len(st.paths) >= self.enum_distinct_paths:
-                self.findings.append(Finding(
+                report.append(Finding(
                     "recon", "path_enumeration", Severity.MEDIUM,
                     f"{ip} touched {len(st.paths)} distinct paths — directory/endpoint enumeration.",
                     where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
                 ))
             if st.status_404 >= self.enum_404_threshold:
-                self.findings.append(Finding(
+                report.append(Finding(
                     "recon", "fuzzing_404s", Severity.MEDIUM,
                     f"{ip} produced {st.status_404} × 404 — brute-force/fuzzing pattern.",
                     where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
                 ))
-        self.findings.sort(key=lambda f: f.severity, reverse=True)
-        return self.findings
+        report.sort(key=lambda f: f.severity, reverse=True)
+        return report
 
     def top_offenders(self, n: int = 10) -> List[tuple[str, int]]:
         """Return the n IPs with the most attack-signature hits."""

@@ -65,21 +65,55 @@ class Finding:
 # --------------------------------------------------------------------------- #
 
 _MAX_DECODE_ROUNDS = 5
-# MySQL versioned comment: /*!50000 KEYWORD */ — the DB executes KEYWORD, so the
-# content is kept during normalisation (only the delimiters are dropped).
-_SQL_VERSIONED = re.compile(r"/\*!\d*(.*?)\*/", re.DOTALL)
-# Plain inline comment: /* ... */ — used to split a keyword (un/**/ion).
-_SQL_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+# Comment delimiters. A versioned comment (/*!50000 KEYWORD */) is executed by
+# MySQL, so its content is kept; a plain one (un/**/ion) is dropped.
+_COMMENT_TOKEN = re.compile(r"/\*!\d*|/\*|\*/")
 # runs of obfuscating whitespace controls
 _WS_RUN = re.compile(r"[\t\n\r\f\v\x00]+")
+# any whitespace run; collapsing it keeps the signatures' \s* linear
+_ANY_WS = re.compile(r"[\s\x00]+")
+
+
+def _replace_comments(text: str, versioned_sep: str, plain_sep: str) -> str:
+    """Drop plain comments and unwrap versioned ones, in a single linear pass."""
+    out: List[str] = []
+    pos = 0
+    in_versioned = False
+    can_close = True          # False once no "*/" is left, to avoid rescanning
+    while True:
+        m = _COMMENT_TOKEN.search(text, pos)
+        if not m:
+            break
+        token = m.group()
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        if token.startswith("/*!"):
+            in_versioned = True
+            out.append(versioned_sep)
+        elif token == "*/":
+            out.append(versioned_sep if in_versioned else token)
+            in_versioned = False
+        else:
+            end = text.find("*/", pos) if can_close else -1
+            if end < 0:
+                can_close = False
+                out.append(token)
+            else:
+                out.append(plain_sep)
+                pos = end + 2
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _count_encoding_layers(raw: str) -> int:
-    """How many URL-decode passes change the string (= encoding depth)."""
+    """How many percent-decode passes change the string (= encoding depth).
+
+    '+' is left alone here: decoding it as a space would count the ordinary
+    value "%2B90555" as two layers."""
     layers = 0
     cur = raw
     for _ in range(_MAX_DECODE_ROUNDS):
-        dec = unquote_plus(cur)
+        dec = unquote(cur)
         if dec == cur:
             break
         layers += 1
@@ -107,8 +141,8 @@ def normalize(raw: str) -> str:
     collapse whitespace.
     """
     cur = _decode_and_fold(raw)
-    cur = _SQL_VERSIONED.sub(r" \1 ", cur)   # keep executed keyword, add boundaries
-    cur = _SQL_COMMENT.sub("", cur)          # un/**/ion -> union
+    # keep executed keywords (with boundaries); un/**/ion -> union
+    cur = _replace_comments(cur, versioned_sep=" ", plain_sep="")
     cur = _WS_RUN.sub(" ", cur)
     return cur
 
@@ -128,10 +162,10 @@ def _norm_forms(raw: str):
     folded = _decode_and_fold(raw)
     # spaced: comments become a space -> separates two complete keywords
     #         (UNION/**/SELECT -> "union select").
-    spaced = _WS_RUN.sub(" ", _SQL_COMMENT.sub(" ", _SQL_VERSIONED.sub(r" \1 ", folded)))
+    spaced = _ANY_WS.sub(" ", _replace_comments(folded, " ", " "))
     # stripped: comments removed entirely -> rejoins a split keyword
     #           (un/**/ion -> "union", <sc/**/ript> -> "<script>").
-    stripped = _WS_RUN.sub(" ", _SQL_COMMENT.sub("", _SQL_VERSIONED.sub(r"\1", folded)))
+    stripped = _ANY_WS.sub(" ", _replace_comments(folded, "", ""))
     return spaced, stripped
 
 
@@ -180,7 +214,7 @@ def _scan_evasion(raw: str, where: str) -> List[Finding]:
             "MySQL versioned comment /*!...*/ used to smuggle keywords past filters.",
             where, raw[:120], tags=["waf-bypass", "sqli"],
         ))
-    elif _SQL_COMMENT.search(raw):
+    elif 0 <= raw.find("/*") <= raw.rfind("*/") - 2:
         out.append(Finding(
             "evasion", "inline_sql_comment", Severity.MEDIUM,
             "Inline /* */ comment used to break up keywords.",
@@ -223,7 +257,24 @@ def _scan_evasion(raw: str, where: str) -> List[Finding]:
 # Attack-class signatures — operate on the NORMALISED value
 # --------------------------------------------------------------------------- #
 
-# (technique, compiled regex, severity, description)
+class _Seq:
+    """Match a sequence of patterns in order. Equivalent to ``a.*b`` but linear:
+    a lazy ``.*`` restarts from every opener, so "{{{{..." could pin the CPU."""
+
+    def __init__(self, *patterns: str):
+        self._parts = [re.compile(p) for p in patterns]
+
+    def search(self, text: str):
+        pos, m = 0, None
+        for rx in self._parts:
+            m = rx.search(text, pos)
+            if not m:
+                return None
+            pos = m.end()
+        return m
+
+
+# (technique, matcher with .search(), severity, description)
 _SQLI = [
     ("boolean_tautology",
      re.compile(r"(?:'|\")?\s*or\s+['\"]?\d+['\"]?\s*=\s*['\"]?\d+"), Severity.HIGH,
@@ -238,7 +289,8 @@ _SQLI = [
      re.compile(r"(?:--\s|#)$|(?:--\s)"), Severity.LOW,
      "SQL comment terminator used to cut off the rest of a query."),
     ("sql_functions",
-     re.compile(r"\b(?:sleep|benchmark|pg_sleep|waitfor\s+delay|load_file|extractvalue|updatexml)\s*\("),
+     re.compile(r"\b(?:sleep|benchmark|pg_sleep|load_file|extractvalue|updatexml)\s*\("
+                r"|\bwaitfor\s+delay\b"),
      Severity.HIGH,
      "Time-based / out-of-band SQL function (blind SQLi probe)."),
 ]
@@ -250,14 +302,15 @@ _XSS = [
      "HTML event-handler attribute carrying script."),
     ("js_uri", re.compile(r"javascript\s*:"), Severity.MEDIUM,
      "javascript: URI scheme."),
-    ("svg_vector", re.compile(r"<\s*svg[\s>].*on\w+\s*=", re.DOTALL), Severity.HIGH,
+    ("svg_vector", _Seq(r"<\s*svg[\s>/]", r"\bon\w{2,30}\s*="), Severity.HIGH,
      "SVG-based XSS vector."),
-    ("img_onerror", re.compile(r"<\s*img[^>]+onerror\s*="), Severity.HIGH,
+    ("img_onerror", re.compile(r"<\s*img[^<>]+onerror\s*="), Severity.HIGH,
      "Classic <img onerror=> XSS."),
 ]
 
 _CMDI = [
-    ("shell_metachars", re.compile(r"[;&|`]\s*(?:ls|cat|id|whoami|wget|curl|nc|bash|sh|powershell)\b"),
+    # The lookahead skips ordinary query parameters (&id=5) and locales (; id-ID).
+    ("shell_metachars", re.compile(r"[;&|`]\s*(?:ls|cat|id|whoami|wget|curl|nc|bash|sh|powershell)\b(?!\s*=|-)"),
      Severity.CRITICAL, "Shell metacharacter chaining into a command."),
     ("command_substitution", re.compile(r"\$\(|\b`[^`]+`"), Severity.HIGH,
      "Command substitution $(...) / backticks."),
@@ -273,8 +326,19 @@ _TRAVERSAL = [
 ]
 
 _SSTI = [
-    ("template_expr", re.compile(r"\{\{.*?\}\}|\$\{.*?\}|<%=.*?%>", re.DOTALL), Severity.MEDIUM,
+    ("template_expr", _Seq(r"\{\{", r"\}\}"), Severity.MEDIUM,
      "Template-expression payload (possible SSTI)."),
+    ("template_expr", _Seq(r"\$\{", r"\}"), Severity.MEDIUM,
+     "Template-expression payload (possible SSTI)."),
+    ("template_expr", _Seq(r"<%=", r"%>"), Severity.MEDIUM,
+     "Template-expression payload (possible SSTI)."),
+]
+
+_JNDI = [
+    ("jndi_lookup",
+     re.compile(r"\$\{(?:jndi:|::-|(?:lower|upper):|env:[^{}]{0,60}:-)"),
+     Severity.CRITICAL,
+     "JNDI lookup expression (Log4Shell-style) — remote class loading."),
 ]
 
 _CLASSES = [
@@ -283,6 +347,7 @@ _CLASSES = [
     ("cmdi", _CMDI),
     ("traversal", _TRAVERSAL),
     ("ssti", _SSTI),
+    ("jndi", _JNDI),
 ]
 
 
@@ -299,12 +364,19 @@ def scan_payload(value: str, where: str = "") -> List[Finding]:
         return []
 
     findings = _scan_evasion(raw, where)
-    spaced, stripped = _norm_forms(raw)
+    return findings + _scan_classes(raw, where, _CLASSES)
 
-    for category, sigs in _CLASSES:
+
+def _scan_classes(raw: str, where: str, classes) -> List[Finding]:
+    findings: List[Finding] = []
+    spaced, stripped = _norm_forms(raw)
+    for category, sigs in classes:
+        seen = set()
         for technique, rx, sev, desc in sigs:
-            m = rx.search(spaced) or rx.search(stripped)
-            if m:
+            if technique in seen:
+                continue
+            if rx.search(spaced) or rx.search(stripped):
+                seen.add(technique)
                 findings.append(Finding(
                     category, technique, sev, desc, where, spaced[:120],
                 ))
@@ -320,16 +392,21 @@ def scan_request(
     """
     Convenience wrapper that scans a whole request: the path+query string, the
     body, and a few headers attackers abuse (User-Agent, Referer, Cookie,
-    X-Forwarded-For). Returns findings sorted by severity, highest first.
+    X-Forwarded-For). Every other header is checked for JNDI lookups only, since
+    those fire from any logged header. Returns findings, highest severity first.
     """
     findings: List[Finding] = []
     findings += scan_payload(path, where="path")
     if body:
         findings += scan_payload(body, where="body")
     if headers:
-        for h in ("user-agent", "referer", "cookie", "x-forwarded-for"):
-            for key, val in headers.items():
-                if key.lower() == h and val:
-                    findings += scan_payload(val, where=key)
+        full = {"user-agent", "referer", "cookie", "x-forwarded-for"}
+        for key, val in headers.items():
+            if not val:
+                continue
+            if key.lower() in full:
+                findings += scan_payload(val, where=key)
+            else:
+                findings += _scan_classes(str(val), key, [("jndi", _JNDI)])
     findings.sort(key=lambda f: f.severity, reverse=True)
     return findings

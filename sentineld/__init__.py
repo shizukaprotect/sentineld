@@ -13,6 +13,8 @@ passive:
   - host_scan    : surface local artifacts and runtime signals of offensive
                    tooling running on a host (for incident response)
   - net_sentry   : a passive TCP sentry that records inbound connection attempts
+  - agents       : a team of security and development agents that scan a project,
+                   correlate findings and propose reviewed patches
 
 Typical use:
 
@@ -32,7 +34,7 @@ from .log_analyzer import LogAnalyzer, LogEvent
 from .host_scan import scan_host, HostIOC
 from .net_sentry import NetSentry
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "Finding",

@@ -5,9 +5,11 @@ Command-line interface for sentineld.
     sentineld scan "GET" "/path?x=..." [--body STR]
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
     sentineld sentry --ports 23,2323,3389 [--host 0.0.0.0]
+    sentineld agents run [PATH] [--log ACCESS_LOG] [--patch FILE] [--apply]
+    sentineld dev "TASK" [PATH] --allow-upload [--patch FILE]
 
 Exit code is 0 when no finding at/above the threshold is produced, else 1 —
-so it slots into CI / cron alerting.
+so it slots into CI / cron alerting. Errors exit with 2.
 """
 
 from __future__ import annotations
@@ -15,9 +17,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from typing import List
 
-from .signatures import Severity, scan_request, Finding
+from .agents.cli import register as register_agents
+from .agents.llm import LLMError
+from .agents.reporting import printable
+from .signatures import Severity, scan_request
 from .log_analyzer import LogAnalyzer
 from .host_scan import scan_host
 from .net_sentry import NetSentry
@@ -27,7 +33,7 @@ def _sev(name: str) -> Severity:
     try:
         return Severity[name.upper()]
     except KeyError:
-        raise argparse.ArgumentTypeError(f"unknown severity {name!r}")
+        raise argparse.ArgumentTypeError(f"unknown severity {name!r}") from None
 
 
 def _emit(findings: List, as_json: bool) -> None:
@@ -37,7 +43,7 @@ def _emit(findings: List, as_json: bool) -> None:
         if not findings:
             print("No findings.")
         for f in findings:
-            print(f)
+            print(printable(str(f)))
 
 
 def _to_dict(f) -> dict:
@@ -58,12 +64,15 @@ def _cmd_logs(args) -> int:
     finally:
         if src is not sys.stdin:
             src.close()
+    if analyzer.unparsed_lines:
+        print(f"warning: {analyzer.unparsed_lines} line(s) in an unknown format were not analysed",
+              file=sys.stderr)
     findings = [f for f in analyzer.summary() if f.severity >= args.min_severity]
     _emit(findings, args.json)
     if not args.json and findings:
         print("\nTop offenders (by attack hits):")
         for ip, hits in analyzer.top_offenders():
-            print(f"  {ip:<40} {hits}")
+            print(printable(f"  {ip:<40} {hits}"))
     return 1 if findings else 0
 
 
@@ -106,13 +115,12 @@ def _cmd_sentry(args) -> int:
     print(f"Sentry listening on {', '.join(map(str, bound))}. Ctrl-C to stop.", file=sys.stderr)
     try:
         while True:
-            import time
             time.sleep(1)
     except KeyboardInterrupt:
         pass
     finally:
         sentry.stop()
-        print(f"\n{len(sentry.events)} probe(s) recorded.", file=sys.stderr)
+        print(f"\n{sentry.total_events} probe(s) recorded.", file=sys.stderr)
     return 0
 
 
@@ -122,37 +130,47 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="emit findings as JSON")
     p.add_argument("--min-severity", type=_sev, default=Severity.LOW,
                    help="INFO|LOW|MEDIUM|HIGH|CRITICAL (default LOW)")
+    # The same options after the subcommand. SUPPRESS keeps a value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON")
+    common.add_argument("--min-severity", type=_sev, default=argparse.SUPPRESS,
+                        help="INFO|LOW|MEDIUM|HIGH|CRITICAL (default LOW)")
     sub = p.add_subparsers(dest="command", required=True)
 
-    pl = sub.add_parser("logs", help="analyze a web access log")
+    pl = sub.add_parser("logs", parents=[common], help="analyze a web access log")
     pl.add_argument("access_log", help="path to access log, or - for stdin")
     pl.add_argument("--burst-window", type=int, default=60)
     pl.add_argument("--burst-threshold", type=int, default=100)
     pl.set_defaults(func=_cmd_logs)
 
-    ps = sub.add_parser("scan", help="scan a single request")
+    ps = sub.add_parser("scan", parents=[common], help="scan a single request")
     ps.add_argument("method")
     ps.add_argument("path")
     ps.add_argument("--body")
     ps.add_argument("--header", action="append", help='e.g. --header "User-Agent: curl/8"')
     ps.set_defaults(func=_cmd_scan)
 
-    ph = sub.add_parser("host", help="scan the local host for offensive-tool signals")
+    ph = sub.add_parser("host", parents=[common], help="scan the local host for offensive-tool signals")
     ph.add_argument("--artifact", action="append", help="path/glob under $HOME to flag")
     ph.add_argument("--port", action="append", help="extra suspect port, N or N:desc")
     ph.set_defaults(func=_cmd_host)
 
-    pn = sub.add_parser("sentry", help="run a passive decoy-port sentry")
+    pn = sub.add_parser("sentry", parents=[common], help="run a passive decoy-port sentry")
     pn.add_argument("--ports", required=True, help="comma-separated ports, e.g. 23,2323,3389")
     pn.add_argument("--host", default="0.0.0.0")
     pn.set_defaults(func=_cmd_sentry)
 
+    register_agents(sub, common)
     return p
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, ValueError, LLMError) as exc:
+        print(printable(f"sentineld: error: {exc}"), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover

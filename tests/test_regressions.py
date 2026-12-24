@@ -1,0 +1,111 @@
+"""Bugs fixed in 1.1.0. Each test fails on 1.0.0."""
+import json
+import time
+
+import pytest
+
+from sentineld import LogAnalyzer, NetSentry, scan_payload, scan_request
+from sentineld.cli import main
+
+PREFIX = '203.0.113.9 - - [24/Dec/2026:10:00:01 +0300] '
+
+
+def techniques(findings):
+    return {f.technique for f in findings}
+
+
+def from_log(*lines):
+    a = LogAnalyzer()
+    a.feed_lines([PREFIX + x for x in lines])
+    return techniques(a.summary())
+
+
+@pytest.mark.parametrize("path", ["/item?x=1&id=5", "/shop?page=2&cat=7", "/cb?phone=%2B905551112233"])
+def test_ordinary_requests_are_clean(path):
+    assert scan_request("GET", path) == []
+
+
+def test_locale_in_user_agent_is_clean():
+    assert scan_request("GET", "/", {"User-Agent": "Mozilla/5.0 (Windows; U; id-ID)"}) == []
+
+
+@pytest.mark.parametrize("path", ["/?h=1;id", "/?h=1%26%26cat%20/x", "/?h=a|whoami", "/?h=%60id%60"])
+def test_command_chaining_still_detected(path):
+    assert "shell_metachars" in techniques(scan_request("GET", path))
+
+
+def test_waitfor_delay_has_no_parenthesis():
+    assert "sql_functions" in techniques(scan_payload("1; WAITFOR DELAY '0:0:5'"))
+
+
+@pytest.mark.parametrize("value", ["${jndi:ldap://x/a}", "${${lower:j}ndi:ldap://x/a}", "${${::-j}ndi:rmi://x}"])
+def test_jndi_in_any_header(value):
+    assert "jndi_lookup" in techniques(scan_request("GET", "/", {"X-Api-Version": value}))
+
+
+@pytest.mark.parametrize("payload", [
+    "UNION/**/SELECT", "un/**/ion select", "/*!50000UNION*/ /*!50000SELECT*/", "/*!50000UNION/**/SELECT*/"])
+def test_comment_evasion(payload):
+    assert "union_select" in techniques(scan_payload(payload))
+
+
+@pytest.mark.parametrize("unit", ["{{", "${", "/* ", "/*!", " ", "<svg ", "<img ", "on", "%25", "$("])
+def test_hostile_input_cannot_stall_the_scanner(unit):
+    start = time.perf_counter()
+    scan_payload(unit * (100_000 // len(unit)))
+    assert time.perf_counter() - start < 2
+
+
+def test_common_log_format_is_not_a_missing_user_agent():
+    assert from_log('"GET / HTTP/1.1" 200 12') == set()
+
+
+def test_dash_is_a_missing_user_agent():
+    assert "bare_or_missing_ua" in from_log('"GET / HTTP/1.1" 200 12 "-" "-"')
+
+
+def test_payload_in_user_agent_and_referer():
+    assert "jndi_lookup" in from_log('"GET / HTTP/1.1" 200 1 "-" "${jndi:ldap://x/a}"')
+    assert "script_tag" in from_log('"GET / HTTP/1.1" 200 1 "http://x/?<script>" "Moz X"')
+
+
+def test_lines_that_used_to_be_dropped():
+    assert "union_select" in from_log('"GET /?id=1 UNION SELECT 1 HTTP/1.1" 200 1 "-" "Moz X"')
+    assert "automation_ua:sqlmap" in from_log(r'"GET / HTTP/1.1" 200 1 "-" "a\" sqlmap/1"')
+    assert from_log(r'"\x16\x03\x01\x00" 400 0 "-" "Moz X"') == {"malformed_request"}
+
+
+def test_unparsed_lines_are_counted():
+    a = LogAnalyzer()
+    a.feed_lines(["nonsense", "", PREFIX + '"GET / HTTP/1.1" 200 1'])
+    assert (a.parsed_lines, a.unparsed_lines) == (1, 1)
+
+
+def test_summary_can_be_called_twice():
+    a = LogAnalyzer(enum_distinct_paths=2)
+    a.feed_lines([PREFIX + f'"GET /{i} HTTP/1.1" 200 1 "-" "Moz X"' for i in range(3)])
+    assert len(a.summary()) == len(a.summary()) == 1
+
+
+def test_sentry_port_zero_and_event_cap():
+    sentry = NetSentry([0], bind_host="127.0.0.1", max_events=2)
+    try:
+        assert sentry.start()[0] > 0
+    finally:
+        sentry.stop()
+    for i in range(5):
+        sentry._record(1, ("192.0.2.1", i), False)
+    assert len(sentry.events) == 2 and sentry.offenders() == {"192.0.2.1": 5}
+
+
+def test_options_work_on_both_sides_of_the_command(capsys):
+    assert main(["scan", "GET", "/?q=<script>", "--json"]) == 1
+    after = json.loads(capsys.readouterr().out)
+    assert main(["--json", "scan", "GET", "/?q=<script>"]) == 1
+    assert json.loads(capsys.readouterr().out) == after
+    assert main(["scan", "GET", "/?q=<script>", "--min-severity", "CRITICAL"]) == 0
+
+
+def test_missing_log_is_an_error_not_a_finding(capsys):
+    assert main(["logs", "/no/such/file"]) == 2
+    assert "error" in capsys.readouterr().err

@@ -1,6 +1,5 @@
 import socket
 import time
-from pathlib import Path
 
 from sentineld.host_scan import scan_host
 from sentineld.net_sentry import NetSentry

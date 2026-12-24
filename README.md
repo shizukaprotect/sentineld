@@ -8,7 +8,8 @@ behind — in HTTP requests, access logs, on your hosts, and on unused ports.
 
 It is **detection only**. There is no exploit code, no payload generation and no
 outbound attack traffic anywhere in this project. Every component is read-only or
-passive.
+passive unless you ask otherwise: `--apply` writes fixes to your project,
+`--run-tests` runs its test suite, and `sentineld dev` sends files to a model API.
 
 ---
 
@@ -35,10 +36,11 @@ Python 3.9+. The core library uses only the standard library.
 
 | Module | What it detects |
 |--------|-----------------|
-| `signatures`   | SQLi / XSS / command-injection / traversal / SSTI payloads, plus the **evasion tricks** mutators use (multi-layer URL encoding, versioned `/*!50000*/` SQL comments, null bytes, mixed-case keywords, hex/unicode, whitespace splitting). |
-| `log_analyzer` | Scanner user-agents, missing/bare UAs, malicious requests, request **bursts**, path **enumeration** and 404 fuzzing — from Apache/Nginx Common & Combined logs. |
+| `signatures`   | SQLi / XSS / command-injection / traversal / SSTI / JNDI payloads, plus the **evasion tricks** mutators use (multi-layer URL encoding, versioned `/*!50000*/` SQL comments, null bytes, mixed-case keywords, hex/unicode, whitespace splitting). |
+| `log_analyzer` | Scanner user-agents, missing/bare UAs, malicious requests (path, referer and user-agent), malformed requests, request **bursts**, path **enumeration** and 404 fuzzing — from Apache/Nginx Common & Combined logs. |
 | `host_scan`    | Local **IOCs**: suspicious listening ports (e.g. Metasploit RPC), offensive-tool processes, headless-browser drivers, and any artifact paths you supply. For incident response on hosts you own. |
 | `net_sentry`   | A passive **decoy-port sentry**: binds unused ports and records every inbound connection (a strong port-scan signal). Sends only a static banner, then closes. |
+| `agents`       | A **team of 15 agents** that scan a project, link log attacks to weak code, and propose reviewed patches. A separate model-backed team implements tasks you describe. |
 
 ## Quick start
 
@@ -90,7 +92,92 @@ sentineld host --artifact ".cache/recon" --port 55553:RPC
 sentineld sentry --ports 23,2323,3389
 ```
 
-Add `--json` to any command for machine-readable output.
+Add `--json` to any command for machine-readable output. Exit codes: 0 clean,
+1 findings at or above `--min-severity`, 2 error or incomplete scan.
+
+## The agent team
+
+```bash
+sentineld agents list
+sentineld agents run .                                   # everything that applies
+sentineld agents run . --log access.log                  # correlate attacks with code
+sentineld agents run . --patch fixes.patch --run-tests   # write tested fixes as a patch
+sentineld agents run . --format sarif --output out.sarif # for code-scanning tools
+```
+
+| Team | Agent | Job |
+|------|-------|-----|
+| security | `secrets` | Hard-coded keys, tokens and passwords (always shown redacted) |
+| security | `python-security` | Injection, unsafe deserialisation, TLS, weak crypto, via the syntax tree |
+| security | `polyglot-security` | High-signal line patterns for JavaScript/TypeScript, PHP and shell |
+| security | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
+| security | `dependencies` | Unpinned and look-alike packages; known advisories from local OSV files |
+| security | `integrity` | Files changed since `sentineld agents snapshot` |
+| security | `log-hunter` | Attack traffic in access logs |
+| security | `host-inspector` | `scan_host` on this machine (`--host-scan`) |
+| security | `correlator` | Matches attack types in the logs with weaknesses in the code |
+| security | `responder` | Suggests a blocklist; never applies it, and holds back internal and `--allow-ip` addresses |
+| dev | `code-reviewer` | Complexity, bare except, mutable defaults, unused imports |
+| dev | `test-planner` | Public code that no test mentions |
+| dev | `fixer` | Patches for `yaml.load`, missing `requests` timeouts, bare except, mutable defaults |
+| dev | `patch-reviewer` | Rejects patches that do not parse, add a weakness or change the public API |
+| dev | `test-runner` | Runs pytest before and after; drops patches that break it (`--run-tests`) |
+
+Agents run in parallel, each after the ones it depends on. One that fails or
+times out is reported, the rest continue, and the exit code is 2.
+
+**Living with findings.** Put `# sentineld: ignore[RULE]` on a line, or record the
+current state with `--write-baseline base.json` and pass `--baseline base.json`
+to see only what is new.
+
+**Your own agent:**
+
+```python
+from sentineld import Severity
+from sentineld.agents import Agent, AgentContext, AgentFinding, AgentOutput, Orchestrator, select_agents
+
+class TodoAgent(Agent):
+    name, team, description = "todo", "dev", "Finds TODO comments"
+
+    def run(self, ctx):
+        return AgentOutput([AgentFinding("TODO", Severity.INFO, "Open TODO", f.path, i, line.strip())
+                            for f in ctx.files for i, line in enumerate(f.lines, 1) if "TODO" in line])
+
+report = Orchestrator([*select_agents(), TodoAgent()]).run(AgentContext.for_path("."))
+```
+
+### Model-backed development team
+
+```bash
+export ANTHROPIC_API_KEY=...
+sentineld dev "Add an --exclude option to the logs command" . \
+    --allow-upload --run-tests --patch change.patch
+```
+
+An architect plans, a coder implements, a test author writes tests and a security
+reviewer judges the diff; objections go back to the coder for up to `--rounds`
+rounds. Between them sits a gate of ordinary code that the model cannot overrule:
+it refuses paths outside the project, CI and agent configuration, new secrets,
+new weaknesses, code that does not parse and, with `--run-tests`, failing tests.
+
+- **Files leave your machine.** The file list and relevant files go to the API, so
+  `--allow-upload` is required. `.env*` files and files where a secret is found
+  are withheld, but detection is not perfect.
+- **API use is billed.** `--max-calls` caps it (default 20). The model is
+  `claude-opus-5-6` unless you set `--model` or `SENTINELD_MODEL`.
+- Any object with a `complete(role, system, prompt, schema)` method can replace
+  the client: `DevTeam(path, provider)`.
+
+### Limits
+
+- `--run-tests` executes the project's code. It works on a copy with credentials
+  removed from the environment, but it is **not a sandbox**: do not use it on code
+  you do not trust.
+- Static analysis misses things and raises false alarms. A clean report is not
+  proof of safety, and `correlator` matches by type, not by tracing a request.
+- Advisory matching needs exact versions and ignores pre-release suffixes.
+- Files over 1 MB and folders such as `node_modules`, `vendor`, `build` and
+  `dist` are not scanned.
 
 ## Integration ideas
 
