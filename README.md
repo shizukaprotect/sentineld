@@ -36,7 +36,7 @@ Python 3.9+. The core library uses only the standard library.
 
 | Module | What it detects |
 |--------|-----------------|
-| `signatures`   | SQLi / XSS / command-injection / traversal / SSTI / JNDI payloads, plus the **evasion tricks** mutators use (multi-layer URL encoding, versioned `/*!50000*/` SQL comments, null bytes, mixed-case keywords, hex/unicode, whitespace splitting). |
+| `signatures`   | SQLi / XSS / command-injection / traversal / SSTI / JNDI / NoSQL / LDAP / XXE / SSRF / CRLF payloads, plus the **evasion tricks** mutators use (multi-layer URL encoding, versioned `/*!50000*/` SQL comments, null bytes, mixed-case keywords, hex/unicode, whitespace splitting). |
 | `log_analyzer` | Scanner user-agents, missing/bare UAs, malicious requests (path, referer and user-agent), malformed requests, request **bursts**, path **enumeration** and 404 fuzzing — from Apache/Nginx Common & Combined logs. |
 | `host_scan`    | Local **IOCs**: suspicious listening ports (e.g. Metasploit RPC), offensive-tool processes, headless-browser drivers, and any artifact paths you supply. For incident response on hosts you own. |
 | `net_sentry`   | A passive **decoy-port sentry**: binds unused ports and records every inbound connection (a strong port-scan signal). Sends only a static banner, then closes. |
@@ -157,8 +157,10 @@ sentineld dev "Add an --exclude option to the logs command" . \
 An architect plans, a coder implements, a test author writes tests and a security
 reviewer judges the diff; objections go back to the coder for up to `--rounds`
 rounds. Between them sits a gate of ordinary code that the model cannot overrule:
-it refuses paths outside the project, CI and agent configuration, new secrets,
-new weaknesses, code that does not parse and, with `--run-tests`, failing tests.
+it refuses paths outside the project, files that run by themselves (CI, dotfiles,
+`setup.py`, `pyproject.toml`, `package.json`, `conftest.py`, ...), new secrets, new
+weaknesses, code that does not parse and, with `--run-tests`, failing tests. Tests
+run only after the reviewer approved, so change those files yourself.
 
 - **Files leave your machine.** The file list and relevant files go to the API, so
   `--allow-upload` is required. `.env*` files and files where a secret is found
@@ -170,9 +172,9 @@ new weaknesses, code that does not parse and, with `--run-tests`, failing tests.
 
 ### Limits
 
-- `--run-tests` executes the project's code. It works on a copy with credentials
-  removed from the environment, but it is **not a sandbox**: do not use it on code
-  you do not trust.
+- `--run-tests` executes the project's code. It works on a copy and passes
+  on only harmless environment variables, but it is **not a sandbox**: do not use it
+  on code you do not trust.
 - Static analysis misses things and raises false alarms. A clean report is not
   proof of safety, and `correlator` matches by type, not by tracing a request.
 - Advisory matching needs exact versions and ignores pre-release suffixes.
@@ -188,7 +190,9 @@ new weaknesses, code that does not parse and, with `--run-tests`, failing tests.
 
 > **Blocking note:** signature matching is a *signal*, not a verdict. Alert first,
 > tune thresholds against your own traffic, and only then consider blocking, to
-> avoid false positives on legitimate users.
+> avoid false positives on legitimate users. Alert from `--min-severity MEDIUM`; LOW
+> findings are context and do occur in ordinary traffic. Measured detection and
+> false-positive rates, and what is missed, are in [benchmarks/README.md](benchmarks/README.md).
 
 ## Testing
 

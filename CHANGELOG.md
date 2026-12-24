@@ -1,0 +1,33 @@
+# Changelog
+
+## 1.2.0
+
+### Detection
+- Measured for the first time: a labelled corpus and evaluator live in
+  [benchmarks/](benchmarks/README.md), with quality floors in the test suite.
+- New classes: NoSQL and LDAP injection, XXE, SSRF to cloud metadata, CRLF injection.
+- Matching sees through HTML entities, `\u`/`\x` escapes, `%u` and overlong UTF-8.
+- **Severity changed** for signals that also occur in ordinary traffic. Nested URL
+  encoding, code comments and a lone `{{x}}` are LOW unless they hide an attack.
+- Scanning is roughly three times slower than in 1.1.0.
+
+### Agents
+- `sentineld dev`: nothing the model wrote runs before the review; files that execute
+  by themselves (`conftest.py`, `setup.py`, dotfiles, `*.pth`, ...) are off limits;
+  test output is scrubbed of withheld content before it is sent.
+- `--run-tests`: only an allow-list of environment variables is passed on, a faked
+  exit code is not a pass, and a crashed run approves no patch.
+- The fixer checks that `yaml` and `requests` really are the imported modules.
+- Writing changes undoes itself if it fails midway.
+- Reports survive undecodable file names and escape text that could act on the reader.
+
+### Project
+- CI on Python 3.9 to 3.13, ruff and mypy configuration.
+
+## 1.1.0
+- The agent team, the model-backed development team, SARIF and Markdown reports.
+- Fixed false CRITICAL alerts on parameters such as `&id=5`, inputs that stalled the
+  scanner, log lines that were silently dropped, and `--json` after a subcommand.
+
+## 1.0.0
+- First release.

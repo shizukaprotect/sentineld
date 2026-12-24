@@ -462,6 +462,7 @@ _TARGETS = {
     "xss": ("PY-AUTOESCAPE", "JS-HTML"),
     "traversal": ("PY-TAR", "PHP-INCLUDE"),
     "ssti": ("PY-AUTOESCAPE", "PY-EVAL"),
+    "ssrf": ("JS-SSRF", "PHP-SSRF"),
 }
 _SCANNERS = ("secrets", "python-security", "polyglot-security", "config-security", "dependencies",
              "integrity", "log-hunter", "host-inspector")

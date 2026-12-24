@@ -34,7 +34,7 @@ from .log_analyzer import LogAnalyzer, LogEvent
 from .host_scan import scan_host, HostIOC
 from .net_sentry import NetSentry
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = [
     "Finding",
