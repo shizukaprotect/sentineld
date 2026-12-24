@@ -109,7 +109,7 @@ sentineld agents run . --format sarif --output out.sarif # for code-scanning too
 |------|-------|-----|
 | security | `secrets` | Hard-coded keys, tokens and passwords (always shown redacted) |
 | security | `python-security` | Injection, unsafe deserialisation, TLS, weak crypto, via the syntax tree |
-| security | `polyglot-security` | High-signal line patterns for JavaScript/TypeScript, PHP and shell |
+| security | `polyglot-security` | JavaScript/TypeScript, PHP and shell: injection, XSS, SSRF, path traversal and more, following request input to the call |
 | security | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
 | security | `dependencies` | Unpinned and look-alike packages; known advisories from local OSV files |
 | security | `integrity` | Files changed since `sentineld agents snapshot` |
@@ -176,7 +176,7 @@ run only after the reviewer approved, so change those files yourself.
   on only harmless environment variables, but it is **not a sandbox**: do not use it
   on code you do not trust.
 - Static analysis misses things and raises false alarms. A clean report is not
-  proof of safety, and `correlator` matches by type, not by tracing a request.
+  proof of safety. Values are followed within one file only, and `correlator` matches by type, not by tracing a request.
 - Advisory matching needs exact versions and ignores pre-release suffixes.
 - Files over 1 MB and folders such as `node_modules`, `vendor`, `build` and
   `dist` are not scanned.

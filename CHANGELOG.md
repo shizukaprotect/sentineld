@@ -18,6 +18,8 @@
 - `--run-tests`: only an allow-list of environment variables is passed on, a faked
   exit code is not a pass, and a crashed run approves no patch.
 - The fixer checks that `yaml` and `requests` really are the imported modules.
+- `polyglot-security` parses JavaScript/TypeScript, PHP and shell and follows request
+  input to the dangerous call, across lines and variables. 11 new rules.
 - Writing changes undoes itself if it fails midway.
 - Reports survive undecodable file names and escape text that could act on the reader.
 

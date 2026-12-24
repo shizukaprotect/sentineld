@@ -458,9 +458,9 @@ class HostAgent(Agent):
 # log category -> code rules for the weakness those requests look for
 _TARGETS = {
     "sqli": ("PY-SQLI", "JS-SQLI", "PHP-SQLI"),
-    "cmdi": ("PY-SHELL", "PY-EVAL", "JS-SHELL", "JS-EVAL", "PHP-EXEC", "SH-PIPE"),
-    "xss": ("PY-AUTOESCAPE", "JS-HTML"),
-    "traversal": ("PY-TAR", "PHP-INCLUDE"),
+    "cmdi": ("PY-SHELL", "PY-EVAL", "JS-SHELL", "JS-EVAL", "PHP-EXEC", "SH-PIPE", "SH-EVAL"),
+    "xss": ("PY-AUTOESCAPE", "JS-HTML", "PHP-XSS"),
+    "traversal": ("PY-TAR", "PHP-INCLUDE", "JS-PATH", "PHP-PATH"),
     "ssti": ("PY-AUTOESCAPE", "PY-EVAL"),
     "ssrf": ("JS-SSRF", "PHP-SSRF"),
 }

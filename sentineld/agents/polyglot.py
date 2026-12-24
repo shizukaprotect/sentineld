@@ -721,13 +721,20 @@ class _Flow:
                 joined.append(t)
                 tests.append("")
             elif t in ("==", "===") and j > a and self.kind[j + 1] in "sn":
-                last = j - 1
-                if self.text[last] == ")" and self.mate[last] > 0:         # strtolower($x) == 'a'
-                    last -= 1
-                tests[-1] = self._target(last)[0]
+                tests[-1] = self._compared(j - 1)
         mixed = {key for n, op in enumerate(joined) if op in ("||", "or") and tests[n] != tests[n + 1]
                  for key in tests[n:n + 2]}
         return set(tests) - mixed - {""}
+
+    def _compared(self, last: int) -> str:
+        """The variable compared in ``x ==`` or ``strtolower($x) ==``; '' for ``typeof x ==``."""
+        opener = self.mate[last] if self.text[last] == ")" else 0
+        if opener > 0:
+            if self.fold(self.text[opener - 1]) not in ("strtolower", "strtoupper", "trim", "("):
+                return ""
+            last -= 1
+        key, first = self._target(last)
+        return "" if first > 0 and self.text[first - 1] == "typeof" else key
 
     def _enter(self, i: int) -> None:
         if len(self.frames) < _MAX_FRAMES:
@@ -1228,7 +1235,7 @@ _JS_BROWSER = re.compile(
     r"|document\.(?:cookie|URL|documentURI|referrer|location(?:\.\w+)?))$|^window\.name$")
 _JS_FIXED = re.compile(
     r"^(?:__dirname|__filename|undefined|null|true|false|NaN|Infinity|process\.(?:env|execPath|argv\.0|platform|pid|version)\b.*"
-    r"|import\.meta\b.*|os\.EOL|path\.sep|(?:.*\.)?(?i:messages|i18n|l10n|translations)\.\w+)$")
+    r"|import\.meta\b.*|os\.EOL|path\.sep|(?:.*\.)?(?i:messages|i18n|l10n|translations|lang|language)\.\w+)$")
 _JS_MODULES = {"child_process": "child_process", "fs": "fs", "fs/promises": "fs", "fs-extra": "fs",
                "graceful-fs": "fs", "shelljs": "child_process", "vm": "vm"}
 _JS_MODULE_NAMES = {"cp": "child_process", "childProcess": "child_process", "child_process": "child_process",
@@ -1275,7 +1282,7 @@ _JS_PATH_SINKS = {
     **dict.fromkeys(_JS_SPAWN, "_sink_spawn"), **dict.fromkeys(_JS_FILES, "_sink_file"),
     **dict.fromkeys(("open", "window.open"), "_sink_redirect")}
 _JS_NAME_SINKS = {
-    "Function": "_sink_code", "extend": "_sink_merge",
+    **dict.fromkeys(("Function", "eval", "unserialize"), "_sink_code"), "extend": "_sink_merge",
     **dict.fromkeys(("sendFile", "sendfile", "download"), "_sink_file"),
     **dict.fromkeys(("write", "writeln", "insertAdjacentHTML", "html", "send", "end"), "_sink_html"),
     **dict.fromkeys(("redirect", "assign", "replace"), "_sink_redirect"),
@@ -1306,21 +1313,20 @@ class _JsFlow(_Flow):
 
     def _import(self, i: int, module: str) -> None:
         """Names bound by ``import {exec as run} from`` or ``= require(...)`` before token *i*."""
-        if i and self.text[i - 1] == "from":
-            j = i - 2
-        elif i > 2 and self.text[i - 2] in ("require", "import") and self.text[i - 1] == "(":
+        j = i - 2
+        if i < 2 or self.text[i - 1] != "from":
+            if i < 3 or self.text[i - 2] not in ("require", "import") or self.text[i - 1] != "(":
+                return
             j = i - 3
             while j > 0 and self.text[j] in ("=", "await"):
                 j -= 1
-        else:
-            return
-        if j < 0:
-            return
+            if self.text[i + 1:i + 3] == [")", "."]:
+                module = ".".join([module, *self.text[i + 3:i + 4]])        # require("child_process").exec
         if self.text[j] != "}" or self.kind[j] != ")":
             self.imports[self.text[j]] = module
             return
         for a, b in self.args(self.mate[j]):
-            if b - a <= 3 and b > a:
+            if a < b <= a + 3:
                 self.imports[self.text[b - 1]] = f"{module}.{self.text[a]}"
 
     def canonical(self, path: str) -> str:
@@ -1419,7 +1425,7 @@ class _JsFlow(_Flow):
         pattern = self.text[first] if self.kind[first] == "r" else ""
         if _REPLACE_ALLOW.search(pattern) and pattern.endswith(("g", "gi", "ig")):
             return receiver.cleaned(_ALL)
-        if pattern and "<" in pattern and "g" in pattern.rpartition("/")[2]:
+        if pattern and re.match(r"/(?:\\?</|\[[^\]]*<)", pattern) and "g" in pattern.rpartition("/")[2]:
             receiver = receiver.cleaned(_HTML)
         return _either([receiver, self.value(*args[1], depth + 1)])._replace(text=receiver.text)
 
@@ -1529,7 +1535,9 @@ class _JsFlow(_Flow):
                 self.report("JS-PROTO", last, value)
 
     def on_tls(self, i: int) -> None:
-        if self.text[i + 1:i + 3] in ([":", "false"], ["=", "false"], ["attr=", "false"]):
+        # Beside requestCert it is about client certificates, on a server.
+        if self.text[i + 1:i + 3] in ([":", "false"], ["=", "false"], ["attr=", "false"]) \
+                and "requestCert" not in self.text[max(0, i - 8):i + 8]:
             self.report("JS-TLS", i)
 
     def on_where(self, i: int) -> None:
@@ -1566,8 +1574,18 @@ class _JsFlow(_Flow):
             sink = "_sink_fetch" if _JS_FETCH.match(path) else "_sink_merge" if _JS_MERGE.search(path) else ""
         if sink:
             getattr(self, sink)(i, path)
-        if name in _JS_QUERY and path not in _JS_EXEC:
+        if path in _JS_EXEC:
+            return
+        if name in ("exec", "execSync"):
+            self._sink_remote(i)
+        if name in _JS_QUERY:
             self._sink_sql(i)
+
+    def _sink_remote(self, i: int) -> None:
+        """``connection.exec(`rm ${file}`)``: the text shows that it is a command, not a pattern."""
+        value = self.arg(self.args(i + 1), 0)
+        if value.built and re.match(r"[a-z][\w./-]* [^\s]", value.text) and not _SQL_START.match(value.text):
+            self.check("JS-SHELL", i, value, _SHELL, loose=True)
 
     def _is_definition(self, i: int) -> bool:
         """``exec(command: string): void {`` in a class or an interface."""
@@ -1583,7 +1601,7 @@ class _JsFlow(_Flow):
         if self.text[i] == "Function" and self.text[i - 1] != "new":
             return
         value = self.join_args(i + 1, 0) if self.text[i] == "Function" else self.arg(self.args(i + 1), 0)
-        self.check("JS-EVAL", i, value, _CODE, loose=path not in _JS_VM)
+        self.check("JS-EVAL", i, value, _CODE, loose=path in _JS_EVALS or self.text[i] == "Function")
 
     def _sink_shell(self, i: int, path: str) -> None:
         value = self.arg(self.args(i + 1), 0)
@@ -1618,7 +1636,7 @@ class _JsFlow(_Flow):
 
     def _sink_html(self, i: int, path: str) -> None:
         args, name = self.args(i + 1), self.text[i]
-        if name in ("write", "writeln") and path in (f"document.{name}", f"window.document.{name}"):
+        if name in ("write", "writeln") and path.rpartition(".")[0].rpartition(".")[2] == "document":
             self.check("JS-HTML", i, self.join_args(i + 1, 0), _HTML, loose=True)
         elif name == "insertAdjacentHTML":
             self.check("JS-HTML", i, self.arg(args, 1), _HTML, loose=True)
@@ -1737,7 +1755,6 @@ _PHP_SINKS = {
     "unserialize": "_sink_unserialize", "move_uploaded_file": "_sink_upload"}
 _PHP_MARKUP = re.compile(r"(?i)</?(?:[bip]|a|td|tr|th|li|ul|div|span|pre|img|input|h[1-6]|script|option|form|br|strong|em)\b")
 _PHP_LOCATION = re.compile(r"(?i)^\s*(?:location|refresh)\s*:\s*(?:\d+\s*;\s*url=)?")
-_PHP_TLS = frozenset(("CURLOPT_SSL_VERIFYPEER", "CURLOPT_SSL_VERIFYHOST"))
 
 
 class _PhpFlow(_Flow):
@@ -2318,7 +2335,11 @@ class _ShellFlow:
         self._check_mode(name, command)
         if name in _SHELLS:
             self._check_shell(command, first, args)
-        elif name in ("eval", "source", "."):
+        elif name not in _SH_DATA:              # docker exec box sh -c '...'
+            inner = next((i + 1 for i, w in enumerate(args[:-2]) if w.text.rpartition("/")[2] in _SHELLS), 0)
+            if inner and re.match(r"^-[a-z]*c$", args[inner].text):
+                self._check_shell(command, first, args[inner:])
+        if name in ("eval", "source", "."):
             if any(self._downloads(w) for w in args):
                 self._report("SH-PIPE", first.at)
             elif name == "eval":
@@ -2361,7 +2382,8 @@ class _ShellFlow:
     def _nested(self, script: _Word) -> None:
         """The program text of ``sh -c '...'``."""
         inner = _ShellFlow(self.source, script.text, self.depth + 1, self.found)
-        inner._starts = [-1] * bisect_right(self._starts, script.at)     # report on the line it starts
+        starts = [m.end() for m in re.finditer("\n", script.text)]
+        inner._starts = [-1] * (bisect_right(self._starts, script.at) - 1) + [0] + starts
         inner.run()
 
     def _check_eval(self, command: _Command, first: _Word, args: List[_Word]) -> bool:
@@ -2420,7 +2442,6 @@ class _ShellFlow:
 _JS_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")
 _PHP_SUFFIXES = (".php", ".phtml", ".inc")
 _SH_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh")
-_SUFFIXES = _JS_SUFFIXES + _PHP_SUFFIXES + _SH_SUFFIXES
 _SHEBANG = re.compile(r"^#!\s*\S*/(?:env\s+(?:-S\s+)?)?(sh|bash|zsh|dash|ksh|node|php)\b")
 _SCRIPT_OPEN = re.compile(r"(?i)<script\b[^>]{0,500}>")
 _MARKUP_SINK = re.compile(r"\bv-html\s*=\s*\"([^\"\n]{1,300})\"|\{@html\s+([^}\n]{1,300})\}")
