@@ -53,6 +53,18 @@ def test_ambiguous_pipe_id_is_low_not_medium(value):
     assert all(f.severity <= Severity.LOW for f in findings)
 
 
+@pytest.mark.parametrize("value", ["127.0.0.1|id", "ip=10.0.0.5 | ls", "localhost|cat", "ip=8.8.8.8%7Cid"])
+def test_command_after_an_address_is_medium(value):
+    from sentineld import Severity
+    assert max(f.severity for f in scan_payload(value)) == Severity.MEDIUM
+
+
+@pytest.mark.parametrize("value", ["| 10.0.0.1 | host |", "myhost.localhost2|id", "v1.2.3.4x|id", "user.name|id"])
+def test_lists_and_tables_with_addresses_stay_low(value):
+    from sentineld import Severity
+    assert all(f.severity <= Severity.LOW for f in scan_payload(value))
+
+
 def test_waitfor_delay_has_no_parenthesis():
     assert "sql_functions" in techniques(scan_payload("1; WAITFOR DELAY '0:0:5'"))
 

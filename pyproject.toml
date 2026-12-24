@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentineld"
-version = "1.2.1"
+version = "1.2.2"
 description = "Passive defensive detection toolkit: spot automated web-attack and reconnaissance traffic."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -37,10 +37,7 @@ sentineld = "sentineld.cli:main"
 Homepage = "https://github.com/shizukaprotect/sentineld"
 
 [tool.setuptools]
-packages = ["sentineld", "sentineld.agents", "benchmarks"]
-
-[tool.setuptools.package-data]
-benchmarks = ["corpus/*.jsonl", "README.md"]
+packages = ["sentineld", "sentineld.agents"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

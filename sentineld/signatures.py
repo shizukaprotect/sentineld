@@ -636,13 +636,22 @@ _PLAIN_WORD = re.compile(
 )
 
 
+# "127.0.0.1|id" is input for a ping form, not a list of fields.
+_AFTER_ADDRESS = re.compile(r"(?<![\w.])(?:\d{1,3}(?:\.\d{1,3}){3}|localhost)\s?$")
+
+
 def _shell_severity(rx, text: str, default: Severity) -> Severity:
     """Lower than *default* only if every match is one of those ambiguous forms."""
+    worst = Severity.LOW
     for m in rx.finditer(text):
         plain = _PLAIN_WORD.fullmatch(m.group().rstrip("|"))
         if not plain:
             return default
-    return Severity.LOW
+        # A closing pipe means a table row: | 10.0.0.1 | host |
+        if _AFTER_ADDRESS.search(text[max(0, m.start() - 20):m.start()]) \
+                and not text[m.end():].lstrip().startswith("|"):
+            worst = Severity.MEDIUM
+    return worst
 
 
 def _scan_classes(raw: str, where: str, classes) -> List[Finding]:

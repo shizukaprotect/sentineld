@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+- A command after an address, as in `127.0.0.1|id`, is MEDIUM again. Field lists such
+  as `name|id` stay LOW.
+- `benchmarks` is in the sdist only and is no longer installed as a top-level module.
+- The decoy-sentry examples pass `0.0.0.0`; with the loopback default they saw nothing
+  from the network.
+
 ## 1.2.1
 
 ### Detection

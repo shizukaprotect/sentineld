@@ -71,7 +71,8 @@ for ioc in scan_host(extra_artifacts=[".cache/recon", "*.scan"]):
 ```python
 from sentineld import NetSentry
 
-with NetSentry(ports=[23, 2323, 3389], on_event=print) as sentry:
+# The default, 127.0.0.1, only sees this machine. 0.0.0.0 listens on all interfaces.
+with NetSentry(ports=[23, 2323, 3389], on_event=print, bind_host="0.0.0.0") as sentry:
     input("Sentry running. Press Enter to stop...\n")
 print(sentry.offenders())
 ```
@@ -88,8 +89,8 @@ sentineld scan GET "/login?u=admin'/*!50000UNION*/select" --header "User-Agent: 
 # Inspect the local host
 sentineld host --artifact ".cache/recon" --port 55553:RPC
 
-# Run a decoy sentry
-sentineld sentry --ports 23,2323,3389
+# Run a decoy sentry (without --host it only sees connections from this machine)
+sentineld sentry --ports 23,2323,3389 --host 0.0.0.0
 ```
 
 Add `--json` to any command for machine-readable output. Exit codes: 0 clean,

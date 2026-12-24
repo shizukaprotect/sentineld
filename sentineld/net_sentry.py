@@ -17,7 +17,8 @@ Example:
     def on_hit(event):
         print("probe:", event["src_ip"], "->", event["port"])
 
-    sentry = NetSentry(ports=[23, 2323, 3389], on_event=on_hit)
+    # The default, 127.0.0.1, only sees this machine.
+    sentry = NetSentry(ports=[23, 2323, 3389], on_event=on_hit, bind_host="0.0.0.0")
     sentry.start()
     ...
     sentry.stop()

@@ -33,6 +33,10 @@ entities, `name|id`, `order by 3`, `cc:`). Rescoring the bundled corpus, HttpPar
 HttpParams command injection (70.8% → 69.7%, one value) and Fwaf (23 of 10,000
 verdicts, 0.2 points). The tables show the numbers from before that review.
 
+1.2.1 made bare probes such as `|id` and `x|ls` `LOW`. That costs recall: 94.3% on the
+bundled holdout and 64.0% on HttpParams command injection (89 values). The rate of
+false positives on the sets rescored did not change.
+
 ## Results
 
 1.1.0 before and after the change, value mode, threshold `MEDIUM`.
