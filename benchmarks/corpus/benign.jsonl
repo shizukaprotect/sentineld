@@ -1,0 +1,258 @@
+{"value": "SGVsbG8gd29ybGQhIFRoaXMgaXMgYSB0ZXN0Lg==", "label": "benign", "split": "dev"}
+{"value": "O'Reilly SQL Pocket Guide", "label": "benign", "split": "dev"}
+{"value": "https://example.com/?ip=127.0.0.1", "label": "benign", "split": "dev"}
+{"value": "1=1 is always true", "label": "benign", "split": "dev"}
+{"value": "{\"$schema\": \"http://json-schema.org/draft-07/schema#\", \"type\": \"object\"}", "label": "benign", "split": "dev"}
+{"value": "comment=First+line%0ASecond+line&id=5", "label": "benign", "split": "dev"}
+{"value": "Subject: Meeting\nDate: Tuesday\nLocation: Room 5", "label": "benign", "split": "dev"}
+{"value": "Dogs | Cats | Birds", "label": "benign", "split": "dev"}
+{"value": "name='Ali' and city='Ankara'", "label": "benign", "split": "dev"}
+{"value": "Content type: article", "label": "benign", "split": "dev"}
+{"value": "I <3 you", "label": "benign", "split": "dev"}
+{"value": "$(this).parent().hide()", "label": "benign", "split": "dev"}
+{"value": "user's guide; don't panic", "label": "benign", "split": "dev"}
+{"value": "/wiki/C_Sharp_(programming_language)", "label": "benign", "split": "dev"}
+{"value": "$('.btn').on('click', function(){ alert('Saved'); });", "label": "benign", "split": "dev"}
+{"value": "sessionid=abc123; csrftoken=Zx9_kQ; theme=dark", "label": "benign", "split": "dev"}
+{"value": "/wiki/Union_(set_theory)", "label": "benign", "split": "dev"}
+{"value": "/api/items?filter[status]=active&filter[price][gt]=10", "label": "benign", "split": "dev"}
+{"value": "O'Reilly", "label": "benign", "split": "dev"}
+{"value": "# Heading\n\nSome *markdown* with **bold** and a [link](https://example.com).", "label": "benign", "split": "dev"}
+{"value": "/calendar?start=2026-12-24T00%3A00%3A00%2B03%3A00", "label": "benign", "split": "dev"}
+{"value": "/search?q=drop+table+lamp&sort=price", "label": "benign", "split": "dev"}
+{"value": "group by age or by height", "label": "benign", "split": "dev"}
+{"value": "user+tag@example.com", "label": "benign", "split": "dev"}
+{"value": "_ga=GA1.2.123456789.1766561730; _gid=GA1.2.987; id=42", "label": "benign", "split": "dev"}
+{"value": "Fiyatı 1.250,00 TL - %20 indirim", "label": "benign", "split": "dev"}
+{"value": "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36", "label": "benign", "split": "dev"}
+{"value": "western union selection of rates", "label": "benign", "split": "dev"}
+{"value": "0x1f4e3b", "label": "benign", "split": "dev"}
+{"value": "insert into slot A; update later", "label": "benign", "split": "dev"}
+{"value": "order by 5 pm; delivery tomorrow", "label": "benign", "split": "dev"}
+{"value": "/?gclid=Cj0KCQiA-abc_DEF&fbclid=IwAR0xyz", "label": "benign", "split": "dev"}
+{"value": "{{user.name}}", "label": "benign", "split": "dev"}
+{"value": "/", "label": "benign", "split": "dev"}
+{"value": "/file/report%20final%20(2).pdf", "label": "benign", "split": "dev"}
+{"value": "First paragraph.\n\nSecond paragraph; more text.\n\n-- \nJohn Smith\nSales", "label": "benign", "split": "dev"}
+{"value": "/ara?q=%C3%A7ocuk+%26+bebek", "label": "benign", "split": "dev"}
+{"value": "你好,世界", "label": "benign", "split": "dev"}
+{"value": "Conditions: on hold = red, on time = green", "label": "benign", "split": "dev"}
+{"value": "Barnes &amp; Noble", "label": "benign", "split": "dev"}
+{"value": "docs/../README.md", "label": "benign", "split": "dev"}
+{"value": "/api/v1/users/5/orders?from=2026-01-01&to=2026-12-31", "label": "benign", "split": "dev"}
+{"value": "Please delete from my account the old address", "label": "benign", "split": "dev"}
+{"value": "[x] done [ ] todo {{ }}", "label": "benign", "split": "dev"}
+{"value": "Ali;Veli;49;50", "label": "benign", "split": "dev"}
+{"value": "¿Dónde está el baño? Año 2026", "label": "benign", "split": "dev"}
+{"value": "مرحبا بالعالم", "label": "benign", "split": "dev"}
+{"value": "/item?id=5&cat=7&ls=1&nc=2", "label": "benign", "split": "dev"}
+{"value": "{\"user\": {\"id\": 1, \"roles\": [\"admin\", \"editor\"]}, \"active\": true}", "label": "benign", "split": "dev"}
+{"value": "rock 'n' roll", "label": "benign", "split": "dev"}
+{"value": "Atatürk'ün Nutuk'u", "label": "benign", "split": "dev"}
+{"value": "let x = a && cat ? 1 : 2;", "label": "benign", "split": "dev"}
+{"value": "Dear {{ customer.name }}, your invoice {{invoice_no}} is ready", "label": "benign", "split": "dev"}
+{"value": "0532 123 45 67", "label": "benign", "split": "dev"}
+{"value": "24/12/2026 10:15", "label": "benign", "split": "dev"}
+{"value": "100%2525", "label": "benign", "split": "dev"}
+{"value": "$(document).ready(function() { $('#menu').show(); });", "label": "benign", "split": "dev"}
+{"value": "Call me back; echo problem on the phone line", "label": "benign", "split": "dev"}
+{"value": "{\"event\": \"page_view\", \"url\": \"https://example.com/a?b=1&c=2\", \"ts\": 1766561730}", "label": "benign", "split": "dev"}
+{"value": "./styles/main.css", "label": "benign", "split": "dev"}
+{"value": "http://192.168.1.10/setup", "label": "benign", "split": "dev"}
+{"value": "/redirect?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1%26c%3D2", "label": "benign", "split": "dev"}
+{"value": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", "label": "benign", "split": "dev"}
+{"value": "Ürün 5'te 1 fiyatına; kargo bedava!", "label": "benign", "split": "dev"}
+{"value": "cookie_consent=%7B%22analytics%22%3Atrue%2C%22ads%22%3Afalse%7D; id=7", "label": "benign", "split": "dev"}
+{"value": "/share?text=Check+this+out%21&url=https%3A%2F%2Fexample.com%2F%3Fref%3Dtw", "label": "benign", "split": "dev"}
+{"value": "Price > 100 AND stock = 5", "label": "benign", "split": "dev"}
+{"value": "C:\\Users\\Ayse\\Documents\\rapor.docx", "label": "benign", "split": "dev"}
+{"value": "550e8400-e29b-41d4-a716-446655440000", "label": "benign", "split": "dev"}
+{"value": "{ } empty object", "label": "benign", "split": "dev"}
+{"value": "...and then... nothing", "label": "benign", "split": "dev"}
+{"value": "/.well-known/openid-configuration", "label": "benign", "split": "dev"}
+{"value": "안녕하세요 세계", "label": "benign", "split": "dev"}
+{"value": "drop leaf table; oak or pine", "label": "benign", "split": "dev"}
+{"value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15", "label": "benign", "split": "dev"}
+{"value": "<svg width=\"10\" height=\"10\"><circle r=\"5\"/></svg>", "label": "benign", "split": "dev"}
+{"value": "/products?category=books&page=2", "label": "benign", "split": "dev"}
+{"value": "Total: ${total}", "label": "benign", "split": "dev"}
+{"value": "/?utm_source=newsletter&utm_medium=email&utm_campaign=y%C4%B1lba%C5%9F%C4%B1&utm_content=50%25+indirim", "label": "benign", "split": "dev"}
+{"value": "❤️ or 💙?", "label": "benign", "split": "dev"}
+{"value": "\"to be\" or \"not to be\"", "label": "benign", "split": "dev"}
+{"value": "/maps/@41.0082,28.9784,12z", "label": "benign", "split": "dev"}
+{"value": "/favicon.ico", "label": "benign", "split": "dev"}
+{"value": "Mozilla/5.0 (Linux; U; Android 9; tr-tr; Redmi Note 8) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/89.0 Mobile Safari/537.36", "label": "benign", "split": "dev"}
+{"value": "true or false?", "label": "benign", "split": "dev"}
+{"value": "Ankara'da kiralık daire", "label": "benign", "split": "dev"}
+{"value": "config.items and self.name in python", "label": "benign", "split": "dev"}
+{"value": "hello world", "label": "benign", "split": "dev"}
+{"value": "/home/ayse/projects/app/main.py", "label": "benign", "split": "dev"}
+{"value": "How to use ${name} template literals in JavaScript", "label": "benign", "split": "dev"}
+{"value": "The `id` column is the primary key", "label": "benign", "split": "dev"}
+{"value": "Türkiye'nin en iyi kahvecileri & tatlıcıları", "label": "benign", "split": "dev"}
+{"value": "Merhaba, siparişim gelmedi. Yardımcı olur musunuz?", "label": "benign", "split": "dev"}
+{"value": "50%25 off", "label": "benign", "split": "dev"}
+{"value": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ", "label": "benign", "split": "dev"}
+{"value": "こんにちは世界", "label": "benign", "split": "dev"}
+{"value": "OptanonConsent=isGpcEnabled=0&datestamp=Thu+Dec+24+2026&groups=C0001%3A1%2CC0002%3A0", "label": "benign", "split": "dev"}
+{"value": "/graphql?query=%7Buser(id%3A1)%7Bname%7D%7D", "label": "benign", "split": "dev"}
+{"value": "{\"text\": \"Line 1\\nLine 2\", \"html\": \"<p>Hi</p>\"}", "label": "benign", "split": "dev"}
+{"value": "Ping me && I will answer", "label": "benign", "split": "dev"}
+{"value": "salt & pepper | cat bowls", "label": "benign", "split": "dev"}
+{"value": "/blog/sql-union-select-tutorial", "label": "benign", "split": "dev"}
+{"value": "iğne oyası nasıl yapılır?", "label": "benign", "split": "dev"}
+{"value": "/cb?phone=%2B905551112233", "label": "benign", "split": "dev"}
+{"value": "+1-555-010-9999", "label": "benign", "split": "dev"}
+{"value": "exec summary; insert charts", "label": "benign", "split": "dev"}
+{"value": "{\"name\": \"Ay\\u015fe\", \"city\": \"\\u0130stanbul\"}", "label": "benign", "split": "dev"}
+{"value": "AT&T", "label": "benign", "split": "dev"}
+{"value": "f(x) = (a|b)(c&d)", "label": "benign", "split": "dev"}
+{"value": "2+2=4 and 3+3=6", "label": "benign", "split": "dev"}
+{"value": "2026-12-24T10:15:30+03:00", "label": "benign", "split": "dev"}
+{"value": "{\"query\": \"query { user(id: 1) { name email } }\"}", "label": "benign", "split": "dev"}
+{"value": "kırmızı elbise", "label": "benign", "split": "dev"}
+{"value": "update your profile and delete old photos", "label": "benign", "split": "dev"}
+{"value": "TypeError: Cannot read properties of undefined (reading 'id')", "label": "benign", "split": "dev"}
+{"value": "../images/logo.png", "label": "benign", "split": "dev"}
+{"value": "Tom & Jerry; cat and mouse games", "label": "benign", "split": "dev"}
+{"value": "Hello {{first_name}}, thanks for your order!", "label": "benign", "split": "dev"}
+{"value": "```python\nprint(\"hi\")\n```", "label": "benign", "split": "dev"}
+{"value": "import os; print(os.getcwd())", "label": "benign", "split": "dev"}
+{"value": "const total = items.reduce((a, b) => a + b, 0);", "label": "benign", "split": "dev"}
+{"value": ".btn { color: #fff; } /* primary */", "label": "benign", "split": "dev"}
+{"value": "(cn) means common name; (uid) means user id", "label": "benign", "split": "dev"}
+{"value": "student union select committee minutes", "label": "benign", "split": "dev"}
+{"value": "<div class=\"card\"><h2>Title</h2></div>", "label": "benign", "split": "dev"}
+{"value": "Bash $(command) vs backticks", "label": "benign", "split": "dev"}
+{"value": "/signin?continue=https%3A%2F%2Faccounts.example.com%2Fo%2Foauth2%3Fredirect_uri%3Dhttps%253A%252F%252Fapp.example.com%252Fcb%26scope%3Demail", "label": "benign", "split": "dev"}
+{"value": "Où est l'école d'été ? C'est l'heure !", "label": "benign", "split": "dev"}
+{"value": "Select dergisi ya da başka bir şey", "label": "benign", "split": "dev"}
+{"value": "x = 5 or y = 3", "label": "benign", "split": "dev"}
+{"value": "Understanding the <script> tag in HTML5", "label": "benign", "split": "dev"}
+{"value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "label": "benign", "split": "dev"}
+{"value": "/.well-known/acme-challenge/abc-123_X", "label": "benign", "split": "dev"}
+{"value": "You can use `git status` and `git commit -m \"fix\"`", "label": "benign", "split": "dev"}
+{"value": "Wait -- what?", "label": "benign", "split": "dev"}
+{"value": "PHPSESSID=q1w2e3r4t5; lang=tr; cat=books; sh=1", "label": "benign", "split": "dev"}
+{"value": "{% if user %}Hi{% endif %}", "label": "benign", "split": "dev"}
+{"value": "union square hotels or motels", "label": "benign", "split": "dev"}
+{"value": "How to benchmark (your) PC", "label": "benign", "split": "dev"}
+{"value": "2026-12-24", "label": "benign", "split": "dev"}
+{"value": "online=true&onsale=1", "label": "benign", "split": "dev"}
+{"value": "Q&A", "label": "benign", "split": "dev"}
+{"value": "and 1 = one, or so they say", "label": "benign", "split": "dev"}
+{"value": "{\"operator\": \"or\", \"conditions\": [{\"field\": \"age\", \"gt\": 18}]}", "label": "benign", "split": "dev"}
+{"value": "d41d8cd98f00b204e9800998ecf8427e", "label": "benign", "split": "dev"}
+{"value": "%50 indirimli ürünler", "label": "benign", "split": "dev"}
+{"value": "Çocuk ayakkabısı 32 numara", "label": "benign", "split": "dev"}
+{"value": "Rock & Roll || Jazz", "label": "benign", "split": "dev"}
+{"value": "/oauth/callback?code=4%2F0AX4XfWh&state=eyJyIjoiLyJ9&scope=email+profile", "label": "benign", "split": "dev"}
+{"value": "how to select the best union carpenter", "label": "benign", "split": "dev"}
+{"value": "Bobby's \"Tables\" shop", "label": "benign", "split": "dev"}
+{"value": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk", "label": "benign", "split": "dev"}
+{"value": "1 or 2 people", "label": "benign", "split": "dev"}
+{"value": "/docs/javascript-alert-function", "label": "benign", "split": "dev"}
+{"value": "SELECT * FROM users WHERE id = 1", "label": "benign", "split": "dev"}
+{"value": "Vue mustache syntax {{ message }} explained", "label": "benign", "split": "holdout"}
+{"value": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "label": "benign", "split": "holdout"}
+{"value": "/search?q=k%C4%B1rm%C4%B1z%C4%B1+elbise", "label": "benign", "split": "holdout"}
+{"value": "/api/items?ids=1,2,3&fields=id,name&sort=-price", "label": "benign", "split": "holdout"}
+{"value": "select a size", "label": "benign", "split": "holdout"}
+{"value": "My server is at 10.0.0.5; please check", "label": "benign", "split": "holdout"}
+{"value": "{\"$ref\": \"#/definitions/User\"}", "label": "benign", "split": "holdout"}
+{"value": "#ff8800", "label": "benign", "split": "holdout"}
+{"value": "/dev/tcp-ip-guide", "label": "benign", "split": "holdout"}
+{"value": "drop table lamp", "label": "benign", "split": "holdout"}
+{"value": "😀🎉 Tebrikler!", "label": "benign", "split": "holdout"}
+{"value": "name=Ay%C5%9Fe&message=Merhaba%0D%0ANas%C4%B1ls%C4%B1n%C4%B1z%3F", "label": "benign", "split": "holdout"}
+{"value": "👨‍👩‍👧‍👦 aile planı", "label": "benign", "split": "holdout"}
+{"value": "TR33 0006 1005 1978 6457 8413 26", "label": "benign", "split": "holdout"}
+{"value": "a < b and c > d", "label": "benign", "split": "holdout"}
+{"value": "if (a || b) { return id; }", "label": "benign", "split": "holdout"}
+{"value": "credit union, select branches only", "label": "benign", "split": "holdout"}
+{"value": "What does ' OR 1=1 mean in SQL injection?", "label": "benign", "split": "holdout"}
+{"value": "/* TODO: fix the margin */ .card { margin: 0 auto; }", "label": "benign", "split": "holdout"}
+{"value": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", "label": "benign", "split": "holdout"}
+{"value": "SQL UNION vs UNION ALL - what is the difference?", "label": "benign", "split": "holdout"}
+{"value": "To: Ali\nFrom: Veli", "label": "benign", "split": "holdout"}
+{"value": "item #1", "label": "benign", "split": "holdout"}
+{"value": "2 or 3 bedroom flat", "label": "benign", "split": "holdout"}
+{"value": "/login?next=%2Fsearch%3Fq%3Dred%2520shoes", "label": "benign", "split": "holdout"}
+{"value": "#include <stdio.h>", "label": "benign", "split": "holdout"}
+{"value": "Ελληνικά κείμενο", "label": "benign", "split": "holdout"}
+{"value": "/search?q=select+union+or+all", "label": "benign", "split": "holdout"}
+{"value": "size=10 or size=12", "label": "benign", "split": "holdout"}
+{"value": "where to order by phone", "label": "benign", "split": "holdout"}
+{"value": "<3 onur=aşk", "label": "benign", "split": "holdout"}
+{"value": "it's 5 o'clock -- finally", "label": "benign", "split": "holdout"}
+{"value": "http://localhost:3000/callback", "label": "benign", "split": "holdout"}
+{"value": "/images/../images/logo.png", "label": "benign", "split": "holdout"}
+{"value": "Edit /etc/nginx/nginx.conf and restart", "label": "benign", "split": "holdout"}
+{"value": "/redirect?url=https%3A%2F%2Fexample.com%2Fsearch%3Fq%3Dk%25C4%25B1rm%25C4%25B1z%25C4%25B1", "label": "benign", "split": "holdout"}
+{"value": "şifremi unuttum; ne yapmalıyım?", "label": "benign", "split": "holdout"}
+{"value": "having 1 or 2 kids", "label": "benign", "split": "holdout"}
+{"value": "/sso?return=https%3A%2F%2Fapp.example.com%2Flogin%3Fnext%3Dhttps%253A%252F%252Fexample.com%252Fhome%253Fa%253D1", "label": "benign", "split": "holdout"}
+{"value": "<!DOCTYPE html><html><head><title>Hi</title></head></html>", "label": "benign", "split": "holdout"}
+{"value": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><order><id>5</id></order>", "label": "benign", "split": "holdout"}
+{"value": "JavaScript onclick vs addEventListener", "label": "benign", "split": "holdout"}
+{"value": "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1; Trident/4.0; SLCC2; .NET CLR 2.0.50727)", "label": "benign", "split": "holdout"}
+{"value": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "label": "benign", "split": "holdout"}
+{"value": "caf\\u00e9", "label": "benign", "split": "holdout"}
+{"value": "What is javascript: void(0)?", "label": "benign", "split": "holdout"}
+{"value": "Adres:\n  Cumhuriyet Mah. 12/A\n  Kadıköy / İstanbul", "label": "benign", "split": "holdout"}
+{"value": "Can I return true size 42; it is too small", "label": "benign", "split": "holdout"}
+{"value": "SQL Tutorial: SELECT, INSERT, UPDATE and DELETE explained", "label": "benign", "split": "holdout"}
+{"value": "/oauth/authorize?response_type=code&client_id=abc&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&scope=openid%20email&state=xyz", "label": "benign", "split": "holdout"}
+{"value": "onchange = \"on change\" translated", "label": "benign", "split": "holdout"}
+{"value": "<a href=\"https://example.com/\">link</a>", "label": "benign", "split": "holdout"}
+{"value": "print(\"hello\"); id = 5", "label": "benign", "split": "holdout"}
+{"value": "+90 (532) 123 45 67", "label": "benign", "split": "holdout"}
+{"value": "Run `npm install`; then `npm start`", "label": "benign", "split": "holdout"}
+{"value": "{\"id\": 5, \"name\": \"Widget\", \"price\": 19.99}", "label": "benign", "split": "holdout"}
+{"value": "%5B1%2C2%2C3%5D", "label": "benign", "split": "holdout"}
+{"value": "<p>Hello <b>world</b></p>", "label": "benign", "split": "holdout"}
+{"value": "@media (max-width: 600px) { body { font-size: 14px; } }", "label": "benign", "split": "holdout"}
+{"value": "SQL injection prevention cheat sheet", "label": "benign", "split": "holdout"}
+{"value": "İstanbul Üniversitesi öğrenci işleri", "label": "benign", "split": "holdout"}
+{"value": "D'Angelo's & Sons", "label": "benign", "split": "holdout"}
+{"value": "v1.2.3-beta.4+build.5", "label": "benign", "split": "holdout"}
+{"value": "Find the file; type your name", "label": "benign", "split": "holdout"}
+{"value": "onload event in JavaScript explained", "label": "benign", "split": "holdout"}
+{"value": "SELECT id, name FROM products ORDER BY name;", "label": "benign", "split": "holdout"}
+{"value": "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "label": "benign", "split": "holdout"}
+{"value": "Line one\nLine two\r\nLine three", "label": "benign", "split": "holdout"}
+{"value": "Track #", "label": "benign", "split": "holdout"}
+{"value": "{\"query\": \"select shoes\", \"page\": 1, \"sort\": \"price\"}", "label": "benign", "split": "holdout"}
+{"value": "How to open http://localhost:8080 on Windows", "label": "benign", "split": "holdout"}
+{"value": "привет мир, как дела?", "label": "benign", "split": "holdout"}
+{"value": "for (int i = 0; i < 10; i++) { sum += i; }", "label": "benign", "split": "holdout"}
+{"value": "id; name; price", "label": "benign", "split": "holdout"}
+{"value": "Use `ls` to list files and `cat` to print one", "label": "benign", "split": "holdout"}
+{"value": "sort | uniq pipeline question", "label": "benign", "split": "holdout"}
+{"value": "'single' or 'married'", "label": "benign", "split": "holdout"}
+{"value": "sleep (8 hours) and health", "label": "benign", "split": "holdout"}
+{"value": "/login?next=%2Faccount%2Forders%3Fpage%3D2", "label": "benign", "split": "holdout"}
+{"value": "| Name | Price |\n|------|-------|\n| cat food | 5 |", "label": "benign", "split": "holdout"}
+{"value": "def f(x): return x or 1", "label": "benign", "split": "holdout"}
+{"value": "C# or F# for beginners", "label": "benign", "split": "holdout"}
+{"value": "/search?q=O%27Reilly+SQL", "label": "benign", "split": "holdout"}
+{"value": "Größe wählen für Straßenschuhe", "label": "benign", "split": "holdout"}
+{"value": "R&D; ID required", "label": "benign", "split": "holdout"}
+{"value": "HTML <img> tag: alt attribute best practices", "label": "benign", "split": "holdout"}
+{"value": "5 &lt; 6 &amp;&amp; 7 &gt; 6", "label": "benign", "split": "holdout"}
+{"value": "100% cotton -- machine wash", "label": "benign", "split": "holdout"}
+{"value": "Mozilla/5.0 (Windows; U; Windows NT 6.1; id-ID; rv:1.9) Gecko/2009 Firefox/3.6", "label": "benign", "split": "holdout"}
+{"value": "black cat; white dog", "label": "benign", "split": "holdout"}
+{"value": "How do I use SELECT ... FROM ... WHERE in MySQL?", "label": "benign", "split": "holdout"}
+{"value": "address=Line+1%0D%0ALine+2%0D%0AAnkara%2F06", "label": "benign", "split": "holdout"}
+{"value": "{\"price\": \"$10\", \"note\": \"cash or card\"}", "label": "benign", "split": "holdout"}
+{"value": "/p/how-to-select-the-right-union", "label": "benign", "split": "holdout"}
+{"value": "- item one\n- item two\n- item three", "label": "benign", "split": "holdout"}
+{"value": "#{color} in Sass maps", "label": "benign", "split": "holdout"}
+{"value": "/assets/js/app.min.js?v=1.2.3", "label": "benign", "split": "holdout"}
+{"value": "SELECT statement basics: FROM, WHERE, GROUP BY and HAVING", "label": "benign", "split": "holdout"}
+{"value": "0xdeadbeef commit", "label": "benign", "split": "holdout"}
+{"value": "Error: file /etc/hosts not found", "label": "benign", "split": "holdout"}
+{"value": "> quoted text\n\nMy reply below.", "label": "benign", "split": "holdout"}
+{"value": "where is the net user manual", "label": "benign", "split": "holdout"}
+{"value": "Location: Ankara", "label": "benign", "split": "holdout"}
