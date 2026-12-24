@@ -52,7 +52,8 @@ class NetSentry:
       ports      : iterable of TCP ports to listen on.
       on_event   : callback invoked with a dict per connection:
                    {time, src_ip, src_port, port, banner_sent}.
-      bind_host  : interface to bind (default 0.0.0.0 — all interfaces).
+      bind_host  : interface to bind (default 127.0.0.1 — loopback only;
+                   pass 0.0.0.0 explicitly to listen on all interfaces).
       banners    : {port: bytes} overriding/extending the defaults; pass {} to
                    send nothing.
       backlog    : listen backlog per socket.
@@ -64,7 +65,7 @@ class NetSentry:
         self,
         ports: Iterable[int],
         on_event: Optional[Callable[[dict], None]] = None,
-        bind_host: str = "0.0.0.0",
+        bind_host: str = "127.0.0.1",
         banners: Optional[dict] = None,
         backlog: int = 16,
         max_events: int = 10_000,

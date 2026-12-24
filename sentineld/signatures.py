@@ -630,19 +630,19 @@ def scan_payload(value: str, where: str = "") -> List[Finding]:
 
 
 # "?fields=name|id" and "?q=dog & cat" look just like the shortest shell probes.
-_PLAIN_WORD = re.compile(r"(?:(\|)|=?&)\s*(?:id|cat|dir|date|sort|find|host|more|time|who|type|set|ls|ps)\s?")
+# Keep them as LOW context only so --min-severity MEDIUM stays quiet on field lists.
+_PLAIN_WORD = re.compile(
+    r"(?:(\|)|=?&)\s*(?:id|cat|dir|date|sort|find|host|more|time|who|type|set|ls|ps)\s?"
+)
 
 
 def _shell_severity(rx, text: str, default: Severity) -> Severity:
     """Lower than *default* only if every match is one of those ambiguous forms."""
-    worst = Severity.LOW
     for m in rx.finditer(text):
         plain = _PLAIN_WORD.fullmatch(m.group().rstrip("|"))
         if not plain:
             return default
-        if plain[1]:
-            worst = Severity.MEDIUM
-    return worst
+    return Severity.LOW
 
 
 def _scan_classes(raw: str, where: str, classes) -> List[Finding]:

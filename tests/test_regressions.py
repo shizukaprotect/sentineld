@@ -34,6 +34,25 @@ def test_command_chaining_still_detected(path):
     assert "shell_metachars" in techniques(scan_request("GET", path))
 
 
+@pytest.mark.parametrize("path", [
+    "/api?fields=name|id",
+    "/x?sort=name|id",
+    "/cb?cols=user|id|email",
+    "/item?x=1&id=5",
+])
+def test_pipe_in_field_names_is_below_medium(path):
+    """Field-list pipes must not trip --min-severity MEDIUM."""
+    from sentineld import Severity
+    assert all(f.severity < Severity.MEDIUM for f in scan_request("GET", path))
+
+
+@pytest.mark.parametrize("value", ["|id|", "name|id", "fields=name|id"])
+def test_ambiguous_pipe_id_is_low_not_medium(value):
+    from sentineld import Severity, scan_payload
+    findings = scan_payload(value)
+    assert all(f.severity <= Severity.LOW for f in findings)
+
+
 def test_waitfor_delay_has_no_parenthesis():
     assert "sql_functions" in techniques(scan_payload("1; WAITFOR DELAY '0:0:5'"))
 
@@ -49,6 +68,7 @@ def test_comment_evasion(payload):
     assert "union_select" in techniques(scan_payload(payload))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("unit", [
     "{{", "${", "/* ", "/*!", " ", "<svg ", "<img ", "on", "%25", "$(",
     # decoding

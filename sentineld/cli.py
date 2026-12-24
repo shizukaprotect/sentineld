@@ -4,7 +4,7 @@ Command-line interface for sentineld.
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json]
     sentineld scan "GET" "/path?x=..." [--body STR]
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
-    sentineld sentry --ports 23,2323,3389 [--host 0.0.0.0]
+    sentineld sentry --ports 23,2323,3389 [--host 127.0.0.1]
     sentineld agents run [PATH] [--log ACCESS_LOG] [--patch FILE] [--apply]
     sentineld dev "TASK" [PATH] --allow-upload [--patch FILE]
 
@@ -164,7 +164,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     pn = sub.add_parser("sentry", parents=[common], help="run a passive decoy-port sentry")
     pn.add_argument("--ports", required=True, help="comma-separated ports, e.g. 23,2323,3389")
-    pn.add_argument("--host", default="0.0.0.0")
+    pn.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="interface to bind (default 127.0.0.1; use 0.0.0.0 for all interfaces)",
+    )
     pn.set_defaults(func=_cmd_sentry)
 
     register_agents(sub, common)

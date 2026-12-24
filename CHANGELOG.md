@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.1
+
+### Detection
+- Ambiguous shell probes such as `name|id` / `|id|` are now **LOW** (was MEDIUM),
+  so `--min-severity MEDIUM` stays quiet on ordinary field-list query strings.
+  Real chaining (`;id;`, `a|whoami`, backtick `id`) remains CRITICAL/HIGH.
+
+### Safety
+- `NetSentry` and `sentineld sentry --host` default to `127.0.0.1` instead of
+  `0.0.0.0`. Pass `--host 0.0.0.0` explicitly to listen on all interfaces.
+
+### Project
+- `benchmarks` package and corpus ship in the sdist (`package-data`).
+- Classifiers list Python 3.9–3.13; pytest `slow` marker documented.
+
 ## 1.2.0
 
 ### Detection
