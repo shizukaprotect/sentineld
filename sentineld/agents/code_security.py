@@ -155,8 +155,8 @@ def dotted(node: ast.AST, aliases: Dict[str, str]) -> str:
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
         node = node.value
-    if not isinstance(node, ast.Name):
-        return ""
+    if not isinstance(node, ast.Name) or (parts and node.id not in aliases):
+        return ""       # an attribute of a local object, not of a module
     parts.append(aliases.get(node.id, node.id))
     return ".".join(reversed(parts))
 

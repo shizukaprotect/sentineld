@@ -144,9 +144,22 @@ class SourceFile:
         return self.lines[number - 1].strip() if 0 < number <= len(self.lines) else ""
 
 
-def _worth_scanning(folder: Path) -> bool:
-    return (folder.name not in SKIP_DIRS and not folder.name.endswith(".egg-info")
-            and not folder.is_symlink() and not (folder / "pyvenv.cfg").exists())
+def _is_virtualenv(folder: Path) -> bool:
+    # pyvenv.cfg alone is not enough: planted in src/, it would hide src/.
+    return (folder / "pyvenv.cfg").is_file() and any(
+        os.path.lexists(folder / p) for p in ("bin/python", "Scripts/python.exe"))
+
+
+def _worth_scanning(folder: Path, virtualenvs: List[str]) -> bool:
+    if folder.name in SKIP_DIRS or folder.name.endswith(".egg-info") or folder.is_symlink():
+        return False
+    try:
+        if not _is_virtualenv(folder):
+            return True
+    except OSError:
+        return True         # os.walk reports it as unreadable
+    virtualenvs.append(folder.name)
+    return False
 
 
 def _decode(rel: str, raw: bytes) -> SourceFile:
@@ -158,13 +171,15 @@ def _decode(rel: str, raw: bytes) -> SourceFile:
         return SourceFile(rel, body.decode("utf-8", "replace"), editable=False)
 
 
-def _load_notes(oversized: List[str], unreadable: int) -> List[str]:
+def _load_notes(oversized: List[str], unreadable: int, virtualenvs: List[str]) -> List[str]:
     notes = []
+    if virtualenvs:
+        notes.append(f"skipped as virtual environments: {', '.join(virtualenvs[:5])}")
     if oversized:
         shown = ", ".join(oversized[:5]) + (" ..." if len(oversized) > 5 else "")
         notes.append(f"{len(oversized)} file(s) over {MAX_FILE_BYTES} bytes were not scanned: {shown}")
     if unreadable:
-        notes.append(f"{unreadable} file(s) could not be read")
+        notes.append(f"{unreadable} file(s) or folder(s) could not be read")
     return notes
 
 
@@ -173,10 +188,12 @@ def load_tree(root: Path) -> Tuple[List[SourceFile], List[str]]:
     hostile repository cannot point a scan at files outside itself."""
     files: List[SourceFile] = []
     oversized: List[str] = []
+    virtualenvs: List[str] = []
+    denied: List[OSError] = []
     unreadable = 0
-    for folder, dirs, names in os.walk(root, followlinks=False):
+    for folder, dirs, names in os.walk(root, followlinks=False, onerror=denied.append):
         here = Path(folder)
-        dirs[:] = sorted(d for d in dirs if _worth_scanning(here / d))
+        dirs[:] = sorted(d for d in dirs if _worth_scanning(here / d, virtualenvs))
         for name in sorted(names):
             full = here / name
             rel = full.relative_to(root).as_posix()
@@ -194,7 +211,7 @@ def load_tree(root: Path) -> Tuple[List[SourceFile], List[str]]:
                 oversized.append(rel)
                 continue
             files.append(_decode(rel, raw))
-    return files, _load_notes(oversized, unreadable)
+    return files, _load_notes(oversized, unreadable + len(denied), virtualenvs)
 
 
 @dataclass

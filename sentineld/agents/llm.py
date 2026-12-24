@@ -6,6 +6,7 @@ it, for example to use another model or a local one.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -37,9 +38,11 @@ class ClaudeProvider:
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None,
                  base_url: Optional[str] = None, max_tokens: int = 16000, timeout: float = 600.0,
                  max_calls: int = 20, retries: int = 2):
-        self._key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+        self._key = (api_key or os.environ.get("ANTHROPIC_API_KEY", "")).strip()
         if not self._key:
             raise LLMError("ANTHROPIC_API_KEY is not set")
+        if not self._key.isascii() or not self._key.isprintable():
+            raise LLMError("ANTHROPIC_API_KEY contains invalid characters")   # http.client would quote it
         self.model = model or os.environ.get("SENTINELD_MODEL") or DEFAULT_MODEL
         self.base_url = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or DEFAULT_URL).rstrip("/")
         url = urlsplit(self.base_url)
@@ -48,23 +51,25 @@ class ClaudeProvider:
         self.max_tokens, self.timeout = max_tokens, timeout
         self.max_calls, self.retries = max_calls, retries
         self.calls = self.input_tokens = self.output_tokens = 0
-        self._opener = urllib.request.build_opener(_NoRedirect)
+        handlers: list = [_NoRedirect]
+        if url.scheme == "http":        # a proxy would see the key of a local, unencrypted server
+            handlers.append(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(*handlers)
 
     def complete(self, role: str, system: str, prompt: str, schema: Dict[str, Any]) -> Dict[str, Any]:
-        if self.calls >= self.max_calls:
-            raise LLMError(f"stopped after {self.max_calls} model calls (--max-calls)")
-        self.calls += 1
         reply = self._post({
             "model": self.model, "max_tokens": self.max_tokens, "system": system,
             "messages": [{"role": "user", "content": prompt}],
             "output_config": {"format": {"type": "json_schema", "schema": schema}},
         })
+        if not isinstance(reply, dict):
+            raise LLMError(f"{role}: the API sent an unexpected answer")
         usage = reply.get("usage") or {}
         self.input_tokens += usage.get("input_tokens") or 0
         self.output_tokens += usage.get("output_tokens") or 0
         if reply.get("stop_reason") != "end_turn":
             raise LLMError(f"{role}: the model stopped early ({reply.get('stop_reason')})")
-        text = "".join(b.get("text", "") for b in reply.get("content", []) if b.get("type") == "text")
+        text = "".join(b.get("text", "") for b in reply.get("content") or [] if b.get("type") == "text")
         try:
             data = json.loads(text)
         except ValueError:
@@ -73,12 +78,15 @@ class ClaudeProvider:
             raise LLMError(f"{role}: the model did not return a JSON object")
         return data
 
-    def _post(self, body: Dict[str, Any]) -> Dict[str, Any]:
+    def _post(self, body: Dict[str, Any]) -> Any:
         request = urllib.request.Request(
             f"{self.base_url}/v1/messages", data=json.dumps(body).encode(), method="POST",
             headers={"content-type": "application/json", "anthropic-version": API_VERSION,
                      "authorization": f"Bearer {self._key}"})
         for attempt in range(self.retries + 1):
+            if self.calls >= self.max_calls:        # retries count too
+                raise LLMError(f"stopped after {self.max_calls} model calls (--max-calls)")
+            self.calls += 1
             delay = min(8.0, 0.5 * 2 ** attempt)
             try:
                 with self._opener.open(request, timeout=self.timeout) as response:
@@ -94,7 +102,7 @@ class ClaudeProvider:
                     delay = min(60.0, max(0.0, float(exc.headers.get("retry-after", delay))))
                 except ValueError:
                     pass
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, http.client.HTTPException) as exc:
                 if attempt == self.retries:
                     raise LLMError(f"cannot reach the API: {exc}") from None
             time.sleep(delay)

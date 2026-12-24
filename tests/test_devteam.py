@@ -48,11 +48,11 @@ def test_happy_path_with_real_tests(project):
 def test_failing_tests_send_the_coder_back(project):
     wrong = {"edits": [{"path": "m.py", "old": "return a", "new": "return b"}], "notes": ""}
     right = {"edits": [{"path": "m.py", "old": "return b", "new": "return a + b"}], "notes": ""}
-    llm = Scripted(("architect", PLAN), ("coder", wrong), ("test-author", TESTS), ("coder", right),
-                   ("test-author", {"edits": [], "notes": ""}), ("security-reviewer", YES))
+    llm = Scripted(("architect", PLAN), ("coder", wrong), ("test-author", TESTS), ("security-reviewer", YES),
+                   ("coder", right), ("test-author", {"edits": [], "notes": ""}), ("security-reviewer", YES))
     result = DevTeam(project, llm, run_tests=True).run("fix add")
     assert result.approved and result.rounds == 2
-    assert "the test suite failed" in llm.asked[3][1]
+    assert "the test suite failed" in llm.asked[4][1]
 
 
 def test_gate_overrides_the_model(project):

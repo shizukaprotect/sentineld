@@ -168,6 +168,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
+    except KeyboardInterrupt:
+        return 130
     except (OSError, ValueError, LLMError) as exc:
         print(printable(f"sentineld: error: {exc}"), file=sys.stderr)
         return 2

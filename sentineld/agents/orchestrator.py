@@ -11,8 +11,10 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
 
 from .base import Agent, AgentContext, AgentFinding, AgentOutput, Proposal
+from .code_security import find_secrets
 
-_IGNORE = re.compile(r"sentineld:\s*ignore(?:\[([A-Za-z0-9_,\s-]+)\])?")
+# "ignore[" without the closing bracket is a typo, not a request to hide everything.
+_IGNORE = re.compile(r"sentineld:\s*ignore(?:\s*\[([^\]]*)\]|(?!\s*\[))")
 
 
 @dataclass
@@ -35,6 +37,7 @@ class TeamReport:
     data: Dict[str, dict] = field(default_factory=dict)
     suppressed: int = 0
     baselined: int = 0
+    fingerprints: Dict[str, int] = field(default_factory=dict)   # of all findings, before the baseline
 
     @property
     def failed(self) -> List[AgentRun]:
@@ -91,7 +94,7 @@ class Orchestrator:
             try:
                 reason = agent.skip_reason(ctx)
                 inbox.put((agent, reason, None if reason else agent.run(ctx), None))
-            except Exception as exc:       # one broken agent must not stop the team
+            except BaseException as exc:   # one broken agent, even sys.exit(), must not stop the team
                 inbox.put((agent, None, None, exc))
 
         while pending or running:
@@ -163,13 +166,18 @@ class Orchestrator:
         if output.data:
             report.data[agent.name] = output.data
 
-    @staticmethod
-    def _finish(ctx, report, baseline) -> None:
+    def _finish(self, ctx, report, baseline) -> None:
         # Other agents quote source lines; drop the quote where it holds a secret.
-        secret = {(f.path, f.line) for f in report.findings if f.rule.startswith("SEC-")}
+        # Looked up here because the secrets agent may be off or its finding ignored.
+        secret: Dict[str, set] = {}
         for f in report.findings:
-            if (f.path, f.line) in secret and not f.rule.startswith("SEC-"):
-                f.evidence = "(line contains a secret)"
+            source = ctx.file(f.path) if f.line and not f.rule.startswith("SEC-") else None
+            if source:
+                if f.path not in secret:
+                    secret[f.path] = {s.line for s in find_secrets(source)}
+                if f.line in secret[f.path]:
+                    f.evidence = "(line contains a secret)"
+        report.fingerprints = dict(Counter(f.fingerprint for f in report.findings))
         if baseline:
             budget = Counter(baseline)
             fresh = []
@@ -181,8 +189,10 @@ class Orchestrator:
                     fresh.append(f)
             report.findings = fresh
         report.findings.sort(key=lambda f: (-f.severity, f.path, f.line, f.rule))
-        # Only what the last gate that ran let through counts as approved.
-        for gate in ("test-runner", "patch-reviewer"):
-            if gate in ctx.results:
-                report.proposals = ctx.results[gate].proposals
-                break
+        # Only what the last gate let through counts as approved. A gate that
+        # was asked for but crashed or timed out approves nothing.
+        testing = ctx.run_tests and any(a.name == "test-runner" for a in self.agents)
+        gate = ctx.results.get("test-runner" if testing else "patch-reviewer")
+        report.proposals = gate.proposals if gate else []
+        if testing and not gate:
+            report.notes.append("patches were withheld: the test run did not finish")

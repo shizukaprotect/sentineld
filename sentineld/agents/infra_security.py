@@ -153,25 +153,25 @@ def _workflow(source: SourceFile) -> Iterable[AgentFinding]:
                       "Pin the full commit SHA.", "CWE-1357")
 
 
+def scan_config(source: SourceFile) -> List[AgentFinding]:
+    name, path = source.name, source.path
+    if name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".dockerfile"):
+        return list(_dockerfile(source))
+    if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")):
+        return list(_workflow(source))
+    for suffixes, rules in (((".yml", ".yaml"), _COMPOSE_RULES), ((".tf",), _TF_RULES), ((".conf",), _NGINX_RULES)):
+        if path.endswith(suffixes):
+            return list(_by_line(source, rules))
+    return []
+
+
 class ConfigAgent(Agent):
     name = "config-security"
     team = "security"
     description = "Dockerfile, Compose/Kubernetes, GitHub Actions, nginx and Terraform settings"
 
     def run(self, ctx: AgentContext) -> AgentOutput:
-        out: List[AgentFinding] = []
-        for s in ctx.files:
-            if s.name == "Dockerfile" or s.name.startswith("Dockerfile.") or s.name.endswith(".dockerfile"):
-                out += _dockerfile(s)
-            elif s.path.startswith(".github/workflows/") and s.path.endswith((".yml", ".yaml")):
-                out += _workflow(s)
-            elif s.path.endswith((".yml", ".yaml")):
-                out += _by_line(s, _COMPOSE_RULES)
-            elif s.path.endswith(".tf"):
-                out += _by_line(s, _TF_RULES)
-            elif s.path.endswith(".conf"):
-                out += _by_line(s, _NGINX_RULES)
-        return AgentOutput(out)
+        return AgentOutput([f for s in ctx.files for f in scan_config(s)])
 
 
 # --------------------------------------------------------------------------- #
@@ -357,9 +357,10 @@ def hash_tree(root: Path, exclude: Iterable[Path] = ()) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for folder, dirs, names in os.walk(root, followlinks=False):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        for name in names:
+        links = [d for d in dirs if (Path(folder) / d).is_symlink()]
+        for name in names + links:
             full = Path(folder) / name
-            if full.resolve() in skip:
+            if not full.is_symlink() and full.resolve() in skip:
                 continue
             rel = full.relative_to(root).as_posix()
             if full.is_symlink():

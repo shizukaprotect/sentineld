@@ -10,7 +10,7 @@ from urllib.parse import quote
 from ..signatures import Severity
 from .orchestrator import TeamReport
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def printable(text: str) -> str:
@@ -65,7 +65,15 @@ def as_text(report: TeamReport) -> str:
 
 
 def _cell(text: str) -> str:
-    return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", printable(text))
+    text = re.sub(r"([\\`*_\[\]<>|])", r"\\\1", printable(text))
+    # Entities keep text from a scanned project from pinging people or becoming a link.
+    return text.replace("@", "&#64;").replace("://", "&#58;//").replace("www.", "www&#46;")
+
+
+def dump_json(data: Any) -> str:
+    """Readable JSON in which invisible and invalid characters are escaped."""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    return "\n".join(_CONTROL.sub(lambda m: f"\\u{ord(m[0]):04x}", line) for line in text.split("\n"))
 
 
 def as_markdown(report: TeamReport) -> str:
@@ -100,7 +108,7 @@ def as_sarif(report: TeamReport, version: str) -> Dict[str, Any]:
             "ruleId": f.rule, "level": level.get(f.severity, "note"), "message": {"text": f.message},
             "partialFingerprints": {"sentineld/v1": f.fingerprint}}
         if f.path:
-            location: Dict[str, Any] = {"artifactLocation": {"uri": quote(f.path)}}
+            location: Dict[str, Any] = {"artifactLocation": {"uri": quote(f.path.encode("utf-8", "surrogateescape"))}}
             if f.line:
                 location["region"] = {"startLine": f.line}
             result["locations"] = [{"physicalLocation": location}]
@@ -112,7 +120,7 @@ def as_sarif(report: TeamReport, version: str) -> Dict[str, Any]:
 
 def render(report: TeamReport, fmt: str, version: str) -> str:
     if fmt == "json":
-        return json.dumps(to_dict(report), indent=2, ensure_ascii=False)
+        return dump_json(to_dict(report))
     if fmt == "sarif":
-        return json.dumps(as_sarif(report, version), indent=2, ensure_ascii=False)
+        return dump_json(as_sarif(report, version))
     return as_markdown(report) if fmt == "markdown" else as_text(report)

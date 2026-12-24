@@ -6,7 +6,7 @@ import difflib
 import os
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Iterable, List
+from typing import Iterable, List, Tuple
 
 from .base import Proposal
 
@@ -17,6 +17,10 @@ class UnsafePath(ValueError):
 
 def safe_target(root: Path, rel: str) -> Path:
     """Resolve *rel* under *root*, refusing escapes and symlinked components."""
+    try:
+        rel.encode("utf-8")
+    except UnicodeEncodeError:
+        raise UnsafePath(f"refusing path {rel!r}: not valid Unicode") from None
     pure = PurePosixPath(rel)
     if (not rel or pure.is_absolute() or "\\" in rel or ":" in rel
             or any(ord(c) < 32 for c in rel) or any(p in ("..", ".git") for p in pure.parts)):
@@ -46,35 +50,64 @@ def unified_diff(proposals: Iterable[Proposal]) -> str:
         out.append(f"diff --git a/{p.path} b/{p.path}\n")
         if new:
             out.append("new file mode 100644\n")
+        end = "\t" if " " in p.path else ""       # how git marks the end of a name with spaces
         for line in difflib.unified_diff(
             _lines(p.before or ""), _lines(p.after),
-            "/dev/null" if new else f"a/{p.path}", f"b/{p.path}",
+            "/dev/null" if new else f"a/{p.path}{end}", f"b/{p.path}{end}",
         ):
             out.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
     return "".join(out)
 
 
+def _check_target(root: Path, p: Proposal) -> Path:
+    target = safe_target(root, p.path)
+    if p.before is None:
+        if os.path.lexists(target):
+            raise UnsafePath(f"{p.path} already exists")
+    elif not target.is_file() or target.read_bytes() != p.before.encode("utf-8"):
+        raise UnsafePath(f"{p.path} changed on disk since it was read")
+    return target
+
+
+def _replace(target: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".sentineld-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, target.stat().st_mode & 0o777 if target.exists() else 0o644)
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
 def write_proposals(root: Path, proposals: Iterable[Proposal]) -> List[str]:
-    """Write proposals under *root*. Every one is validated before any is written."""
-    planned = []
-    for p in proposals:
-        target = safe_target(root, p.path)
-        if p.before is None:
-            if target.exists():
-                raise UnsafePath(f"{p.path} already exists")
-        elif target.read_bytes() != p.before.encode("utf-8"):
-            raise UnsafePath(f"{p.path} changed on disk since it was read")
-        planned.append((target, p))
-    for target, p in planned:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".sentineld-")
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(p.after.encode("utf-8"))
-            os.chmod(tmp, target.stat().st_mode & 0o777 if target.exists() else 0o644)
-            os.replace(tmp, target)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
-    return [p.path for _, p in planned]
+    """Write proposals under *root*. All are checked before the first is written,
+    each again just before its own turn, and a failure undoes the earlier ones."""
+    planned = [(p, p.after.encode("utf-8")) for p in proposals]
+    for p, _ in planned:
+        _check_target(root, p)
+    done: List[Tuple[Path, Proposal]] = []
+    folders: List[Path] = []
+    try:
+        for p, data in planned:
+            target = _check_target(root, p)
+            parent = target.parent
+            while not parent.exists():
+                folders.append(parent)
+                parent = parent.parent
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _replace(target, data)
+            done.append((target, p))
+    except BaseException:
+        for target, p in reversed(done):
+            if p.before is None:
+                target.unlink()
+            else:
+                _replace(target, p.before.encode("utf-8"))
+        for folder in sorted(set(folders), key=lambda f: -len(f.parts)):
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+        raise
+    return [p.path for p, _ in planned]

@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import sys
-from collections import Counter
 from pathlib import Path
 
 from . import (AGENT_TYPES, AgentContext, ClaudeProvider, DevTeam, Orchestrator, TeamReport, select_agents,
                unified_diff, write_proposals)
 from .devteam import describe
 from .infra_security import hash_tree
-from .reporting import printable, render
+from .reporting import dump_json, printable, render
 
 
 def _say(text: str) -> None:
@@ -53,9 +52,9 @@ def _context(args) -> AgentContext:
 def _save_results(args, report: TeamReport, root: Path) -> None:
     """Write the baseline and the patch, and apply the changes, as asked for."""
     if args.write_baseline:
-        counts = Counter(f.fingerprint for f in report.findings)
+        counts = report.fingerprints        # includes what an older --baseline hides
         _write(args.write_baseline, json.dumps({"version": 1, "findings": counts}, indent=1, sort_keys=True) + "\n")
-        _say(f"baseline with {len(report.findings)} finding(s) written to {args.write_baseline}")
+        _say(f"baseline with {sum(counts.values())} finding(s) written to {args.write_baseline}")
     if args.patch:
         _write(args.patch, unified_diff(report.proposals))
         _say(f"{len(report.proposals)} approved file change(s) written to {args.patch}")
@@ -101,7 +100,7 @@ def _cmd_dev(args) -> int:
     if args.patch:
         _write(args.patch, result.patch)
     if args.json:
-        print(json.dumps({**describe(result), "patch": result.patch}, indent=2, ensure_ascii=False))
+        print(dump_json({**describe(result), "patch": result.patch}))
     elif not args.patch:
         sys.stdout.write(result.patch)
     if not result.approved:

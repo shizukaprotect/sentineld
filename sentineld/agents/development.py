@@ -6,6 +6,7 @@ These are deterministic and offline. The model-backed team is in ``devteam``.
 from __future__ import annotations
 
 import ast
+import atexit
 import os
 import re
 import shutil
@@ -18,10 +19,11 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Set, Tuple, Union
 
 from ..signatures import Severity
-from .base import SKIP_DIRS, Agent, AgentContext, AgentFinding, AgentOutput, Proposal, SourceFile
-from .code_security import _SAFE_YAML, dotted, find_secrets, import_aliases, keyword, scan_python
+from .base import Agent, AgentContext, AgentFinding, AgentOutput, Proposal, SourceFile
+from .code_security import _REQUESTS, PolyglotSecurityAgent, dotted, find_secrets, import_aliases, keyword, scan_python
+from .infra_security import scan_config
 from .orchestrator import is_suppressed
-from .patching import UnsafePath, safe_target, write_proposals
+from .patching import safe_target, write_proposals
 
 M, L, I = Severity.MEDIUM, Severity.LOW, Severity.INFO
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -231,10 +233,11 @@ def fix_python(source: SourceFile, allowed) -> Tuple[str, List[str], Set[str]]:
     """Apply the mechanical fixes. *allowed(rule, line)* says which are wanted.
     Returns (new text, reasons, rules)."""
     tree = source.tree
-    if tree is None or not source.editable:
+    # ast counts a lone CR as a line break, which would shift every edit.
+    if tree is None or not source.editable or re.search(r"\r(?!\n)", source.text):
         return source.text, [], set()
     ed = _Editor(source.text)
-    aliases = import_aliases(tree)
+    aliases = _import_only_names(tree)
     reasons: List[str] = []
     rules: Set[str] = set()
 
@@ -245,31 +248,57 @@ def fix_python(source: SourceFile, allowed) -> Tuple[str, List[str], Set[str]]:
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             _fix_call(n, aliases, allowed, ed, record)
-        elif isinstance(n, ast.ExceptHandler) and n.type is None and allowed("DEV-BARE-EXCEPT", n.lineno):
-            _fix_bare_except(n, ed, record)
+        elif isinstance(n, ast.Try):
+            _fix_bare_except(n, allowed, ed, record)
         elif isinstance(n, _FUNCTIONS) and allowed("DEV-MUTABLE-DEFAULT", n.lineno):
             _fix_defaults(n, source, ed, record)
     return ed.result(), reasons, rules
 
 
+def _import_only_names(tree: ast.Module) -> Dict[str, str]:
+    """Import aliases, minus names the file also binds in some other way, so
+    that ``yaml = YAML()`` or a parameter called ``requests`` is left alone."""
+    bound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+    bound |= {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
+    bound |= {n.name for n in ast.walk(tree)
+              if isinstance(n, _FUNCTIONS + (ast.ClassDef, ast.ExceptHandler)) and n.name}
+    return {k: v for k, v in import_aliases(tree).items() if k not in bound}
+
+
 def _fix_call(call: ast.Call, aliases, allowed, ed: _Editor, record) -> None:
+    root = call.func
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    if not isinstance(root, ast.Name) or root.id not in aliases:
+        return
     name = dotted(call.func, aliases)
     if name in ("yaml.load", "yaml.load_all") and allowed("PY-YAML", call.lineno) \
             and isinstance(call.func, ast.Attribute):
         _fix_yaml(call, aliases, ed, record)
-    elif name.startswith("requests.") and allowed("PY-TIMEOUT", call.lineno) and keyword(call, "timeout") is None:
+    elif name in _REQUESTS and allowed("PY-TIMEOUT", call.lineno) and keyword(call, "timeout") is None:
         _fix_timeout(call, ed, record)
 
 
-def _fix_bare_except(handler: ast.ExceptHandler, ed: _Editor, record) -> None:
+def _fix_bare_except(statement: ast.Try, allowed, ed: _Editor, record) -> None:
+    handler = statement.handlers[-1] if statement.handlers else None      # a bare one is always last
+    if handler is None or handler.type is not None or not allowed("DEV-BARE-EXCEPT", handler.lineno):
+        return
     # "except: cleanup(); raise" is right to catch everything.
     if any(isinstance(x, ast.Raise) for x in ast.walk(handler)):
+        return
+    # After "except Exception:" the bare one exists for the rest; rewriting it would make it dead code.
+    earlier = {n.id for h in statement.handlers[:-1] if h.type for n in ast.walk(h.type) if isinstance(n, ast.Name)}
+    if earlier & {"Exception", "BaseException"}:
         return
     start = ed.at(handler.lineno, handler.col_offset)
     m = re.match(rb"except\s*:", ed.get(start, start + 40))
     if m:
         ed.replace(start, start + m.end(), "except Exception:")
         record("DEV-BARE-EXCEPT", handler.lineno, "bare except -> except Exception")
+
+
+# Only PyYAML's own loaders: a project's subclass may add tags its files need.
+_UNSAFE_LOADERS = {f"yaml.{n}" for n in ("Loader", "CLoader", "UnsafeLoader", "CUnsafeLoader", "FullLoader", "CFullLoader")}
 
 
 def _fix_yaml(call: ast.Call, aliases, ed: _Editor, record) -> None:
@@ -280,7 +309,7 @@ def _fix_yaml(call: ast.Call, aliases, ed: _Editor, record) -> None:
             return
         end = ed.span(call.func)[1]
         ed.replace(end - len(call.func.attr), end, "safe_" + call.func.attr)
-    elif isinstance(loader, ast.Attribute) and dotted(loader, aliases).rsplit(".", 1)[-1] not in _SAFE_YAML:
+    elif isinstance(loader, ast.Attribute) and dotted(loader, aliases) in _UNSAFE_LOADERS:
         end = ed.span(loader)[1]
         ed.replace(end - len(loader.attr.encode()), end, "SafeLoader")
     else:
@@ -333,6 +362,8 @@ def _fix_defaults(function, source: SourceFile, ed: _Editor, record) -> None:
     for arg, default in mutable_defaults(function):
         if not _is_empty_container(default) or arg.annotation is not None:
             continue                            # None would not fit the annotation
+        if arg.arg.startswith("_") or re.search(r"cache|memo", arg.arg, re.I):
+            continue                            # shared between calls on purpose
         lo, hi = ed.span(default)
         guards += f"{pad}if {arg.arg} is None:{eol}{pad}    {arg.arg} = {ed.get(lo, hi).decode()}{eol}"
         ed.replace(lo, hi, "None")
@@ -390,25 +421,38 @@ def public_api(tree: ast.Module) -> Set[str]:
     return out
 
 
-def _risk(source: Optional[SourceFile]) -> "Counter[str]":
-    if source is None:
-        return Counter()
-    found = find_secrets(source) + (scan_python(source) if source.is_python else [])
-    return Counter(f.rule for f in found)
+def scan_source(source: SourceFile) -> List[AgentFinding]:
+    """Every per-file security check, whatever the language."""
+    other = PolyglotSecurityAgent().run(AgentContext(root=Path("."), files=[source]))
+    return (find_secrets(source) + (scan_python(source) if source.is_python else [])
+            + other.findings + scan_config(source))
+
+
+def _risk(source: Optional[SourceFile], strict: bool) -> "Counter[str]":
+    found = scan_source(source) if source else []
+    risk = Counter(f.rule for f in found)
+    if strict:      # also count per quoted line, so one eval() cannot be swapped for a worse one
+        risk.update(f"{f.rule} at {' '.join(f.evidence.split())!r}" for f in found if f.severity >= Severity.HIGH)
+    return risk
 
 
 def review_change(root: Path, p: Proposal, keep_api: bool = True) -> List[str]:
-    """Objections to a proposed change; an empty list means it is approved."""
+    """Objections to a proposed change; an empty list means it is approved.
+
+    *keep_api* is for mechanical fixes. Without it, as for a change someone
+    asked for, the API may change but the security check is stricter.
+    """
     try:
         safe_target(root, p.path)
-    except UnsafePath as exc:
+        p.after.encode("utf-8")
+    except ValueError as exc:       # includes UnsafePath and lone surrogates
         return [str(exc)]
     old = SourceFile(p.path, p.before) if p.before is not None else None
     new = SourceFile(p.path, p.after)
     if new.is_python and new.tree is None:
         err = new.syntax_error
         return [f"does not parse: {err.msg if err else ''} (line {err.lineno if err else '?'})"]
-    problems = [f"introduces {rule} ({count} more)" for rule, count in (_risk(new) - _risk(old)).items()]
+    problems = [f"introduces {rule} ({count} more)" for rule, count in (_risk(new, not keep_api) - _risk(old, not keep_api)).items()]
     if keep_api and old is not None and old.tree is not None and new.tree is not None and new.is_python:
         gone = public_api(old.tree) - public_api(new.tree)
         if gone:
@@ -445,45 +489,97 @@ class ReviewerAgent(Agent):
 # Testing
 # --------------------------------------------------------------------------- #
 
-_SENSITIVE_ENV = re.compile(r"(?i)key|token|secret|passw|credential|auth|cookie|_dsn|database_url|ssh_|aws_|proxy")
+# An allow-list: secrets hide behind too many names to list them.
+_KEPT_ENV = re.compile(r"(?i)^(?:PATH|PYTHONPATH|VIRTUAL_ENV|LANG|LANGUAGE|LC_\w+|TZ|TERM|CI|TMPDIR|TEMP|TMP|"
+                       r"SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT)$")
+_NOT_COPIED = {".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv", ".tox", ".nox",
+               ".mypy_cache", ".pytest_cache", ".ruff_cache"}
+_RUNNING: Set["subprocess.Popen"] = set()
+
+
+def _kill(proc: "subprocess.Popen") -> None:
+    """Stop a test run together with the children it left in its process group."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+@atexit.register
+def _kill_running() -> None:
+    # Agents run in daemon threads, whose finally blocks do not run on Ctrl-C.
+    for proc in list(_RUNNING):
+        _kill(proc)
+
+
+def _uncopied(folder: str, names: List[str], root: Path) -> Set[str]:
+    """What to leave out of the test copy: caches, sockets and pipes, and links
+    that lead back to the original or out of the project."""
+    out = set()
+    for name in names:
+        full = Path(folder) / name
+        if name in _NOT_COPIED:
+            out.add(name)
+        elif full.is_symlink():
+            target = os.readlink(full)
+            inside = os.path.realpath(full).startswith(str(root) + os.sep)
+            if os.path.isabs(target) or not inside:
+                out.add(name)
+        elif not (full.is_dir() or full.is_file()):
+            out.add(name)
+    return out
+
+
+def _verified(report: Path) -> bool:
+    """True if pytest itself recorded at least one test and no failure. The exit
+    code alone can be faked by the code under test, for example with os._exit(0)."""
+    try:
+        head = report.read_text(encoding="utf-8", errors="replace")[:4000]
+    except OSError:
+        return False
+    counts = dict(re.findall(r'\b(errors|failures|tests)="(\d+)"', head))
+    return counts.get("errors") == "0" and counts.get("failures") == "0" and int(counts.get("tests", 0)) > 0
 
 
 def run_pytest(root: Path, proposals: List[Proposal], timeout: float) -> Tuple[Optional[int], str]:
     """Run the suite in a temporary copy with *proposals* applied.
 
-    Returns (exit code, or None on timeout; tail of the output). This runs the
-    project's own code. The copy protects the files and the environment is
-    stripped of credentials, but it is NOT a sandbox.
+    Returns (exit code, or None on timeout; tail of the output). The code is -1
+    if pytest exited with 0 but left no record of passing tests. This runs the
+    project's own code. The copy protects the files and only a few harmless
+    environment variables are passed on, but it is NOT a sandbox.
     """
     with tempfile.TemporaryDirectory(prefix="sentineld-") as tmp:
-        copy = Path(tmp) / "project"
-        shutil.copytree(root, copy, symlinks=True, ignore=shutil.ignore_patterns(*SKIP_DIRS))
+        copy, report = Path(tmp) / "project", Path(tmp) / "report.xml"
+        shutil.copytree(root, copy, symlinks=True, ignore=lambda d, names: _uncopied(d, names, root))
         write_proposals(copy, proposals)
-        env = {k: v for k, v in os.environ.items() if not _SENSITIVE_ENV.search(k)}
+        env = {k: v for k, v in os.environ.items() if _KEPT_ENV.match(k)}
         env.update(HOME=tmp, PYTHONDONTWRITEBYTECODE="1",
                    PYTHONPATH=os.pathsep.join(filter(None, [str(copy), str(copy / "src"), env.get("PYTHONPATH")])))
         with open(Path(tmp) / "output", "w+b") as log:
-            proc = subprocess.Popen([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
-                                    cwd=copy, env=env, stdin=subprocess.DEVNULL, stdout=log,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}"],
+                cwd=copy, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True)
+            _RUNNING.add(proc)
             code: Optional[int]
             try:
                 code = proc.wait(timeout)
             except subprocess.TimeoutExpired:
                 code = None
             finally:
-                # Also reaches children the tests left behind.
-                try:
-                    if hasattr(os, "killpg"):
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    else:
-                        proc.kill()
-                except (ProcessLookupError, PermissionError):
-                    pass
+                _kill(proc)
                 proc.wait()
+                _RUNNING.discard(proc)
             size = log.seek(0, os.SEEK_END)
             log.seek(max(0, size - 6000))
-            return code, log.read().decode("utf-8", "replace")
+            output = log.read().decode("utf-8", "replace")
+        if code == 0 and not _verified(report):
+            return -1, output + "\npytest exited with 0 but recorded no passing tests"
+        return code, output
 
 
 class TestRunnerAgent(Agent):
