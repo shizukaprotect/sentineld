@@ -1,113 +1,115 @@
-# sentineld
+<div align="center">
 
-**A passive, defensive detection library for spotting automated web attacks and reconnaissance.**
+<img src="docs/assets/readme/hero.jpg" width="100%" alt="sentineld: spots web attacks in requests, logs and code. Shizu the seal leans back in sunglasses and headphones.">
 
-`sentineld` is a blue-team toolkit. It helps you *notice* the footprints that
-automated scanners, fuzzers, scraping bots and autonomous offensive agents leave
-behind — in HTTP requests, access logs, on your hosts, and on unused ports.
+**English** · [Türkçe](README.tr.md)
 
-It is **detection only**. There is no exploit code, no payload generation and no
-outbound attack traffic anywhere in this project. Every component is read-only or
-passive unless you ask otherwise: `--apply` writes fixes to your project,
-`--run-tests` runs its test suite, and `sentineld dev` sends files to a model API.
+**Python 3.9+**  ·  **Standard library only**  ·  **15 agents**  ·  **Passive by default**  ·  **MIT**
 
----
+[In action](#in-action) · [Highlights](#highlights) · [Install](#install) · [Use](#use) · [Monitoring](#monitoring) · [Agents](#agents) · [Measured](#measured) · [Limits](#limits) · [Changelog](CHANGELOG.md)
 
-## Why
+[![CI](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml/badge.svg)](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml)
 
-Modern attack tooling automates reconnaissance and exploitation: it mutates
-payloads to dodge WAFs, drives headless browsers, enumerates subdomains and
-fuzzes endpoints at machine speed. `sentineld` gives defenders small, composable,
-dependency-light building blocks to detect that activity and wire it into their
-own alerting.
+</div>
 
-## Install
+sentineld notices the footprints that scanners, fuzzers, bots and automated attack tools leave behind: in HTTP
+requests, in access logs, on your own hosts, on unused ports and in your source code. **Shizu** keeps watch, and
+only watches.
 
-```bash
-git clone https://github.com/shizukaprotect/sentineld.git
+> **Detection only.** There is no exploit code and no attack traffic in this project. It changes, runs or sends
+> something only when you ask: `--apply` writes fixes, `--run-tests` runs your test suite, and `sentineld dev`
+> sends files to a model API. Use it on systems you own or are authorised to protect.
+
+<a id="in-action"></a>
+
+<img src="docs/assets/readme/h-01.png" width="100%" alt="01 In action">
+
+<img src="docs/assets/readme/logs.png" width="100%" alt="sentineld logs: a sqlmap scanner, SQL injection, XSS and directory traversal found in the sample log">
+
+<img src="docs/assets/readme/agents.png" width="100%" alt="sentineld agents run: the correlator links SQL injection attempts in the log to a weak query in app.py, and the fixer has an approved patch">
+
+<sub>Real output for the sample log and a seven-line demo app, shortened to the main findings.</sub>
+
+<a id="highlights"></a>
+
+<img src="docs/assets/readme/h-02.png" width="100%" alt="02 Highlights">
+
+<img src="docs/assets/readme/highlights.jpg" width="100%" alt="Detect: field by field. Follow: as it happens. Agents: 15 on the team. Dev: writes, then proves.">
+
+**Detecting**
+
+- **Web attacks.** SQL, NoSQL, LDAP and command injection, XSS, path traversal, SSTI, JNDI (Log4Shell), XXE, SSRF and CRLF.
+- **Through disguises.** Layered URL encoding, HTML entities, SQL comments, overlong UTF-8, null bytes and mixed case.
+- **Every field on its own.** Query parameters, form fields and JSON strings are scanned one by one.
+- **Behaviour in logs.** Scanner user agents, bursts, path enumeration and 404 fuzzing.
+- **Decoy ports and hosts.** Records who knocks on unused ports, and looks for offensive tools on your machine.
+
+**Protecting your code**
+
+- **15 agents in parallel.** One that fails is reported and the rest carry on.
+- **From attack to weak spot.** SQL injection attempts in the log point to the unsafe query in the code.
+- **Patches you can trust more.** Each is reviewed, and with `--run-tests` it must also pass your tests.
+- **Fits in.** JSON, Markdown and SARIF reports, baselines and exit codes for CI.
+
+<a id="install"></a>
+
+<img src="docs/assets/readme/h-03.png" width="100%" alt="03 Install">
+
+```sh
+git clone https://github.com/shizukaprotect/sentineld
 cd sentineld
-pip install -e .            # core has zero runtime dependencies
-pip install -e ".[host,dev]"  # optional: psutil + pytest
+pip install .              # no other packages needed
+pip install ".[host]"      # optional: psutil, for richer host scans
 ```
 
-Python 3.9+. The core library uses only the standard library.
+<a id="use"></a>
 
-## Components
+<img src="docs/assets/readme/h-04.png" width="100%" alt="04 Use">
 
-| Module | What it detects |
-|--------|-----------------|
-| `signatures`   | SQLi / XSS / command-injection / traversal / SSTI / JNDI / NoSQL / LDAP / XXE / SSRF / CRLF payloads, plus the **evasion tricks** mutators use (multi-layer URL encoding, versioned `/*!50000*/` SQL comments, null bytes, mixed-case keywords, hex/unicode, whitespace splitting). |
-| `log_analyzer` | Scanner user-agents, missing/bare UAs, malicious requests (path, referer and user-agent), malformed requests, request **bursts**, path **enumeration** and 404 fuzzing — from Apache/Nginx Common & Combined logs. |
-| `host_scan`    | Local **IOCs**: suspicious listening ports (e.g. Metasploit RPC), offensive-tool processes, headless-browser drivers, and any artifact paths you supply. For incident response on hosts you own. |
-| `net_sentry`   | A passive **decoy-port sentry**: binds unused ports and records every inbound connection (a strong port-scan signal). Sends only a static banner, then closes. |
-| `agents`       | A **team of 15 agents** that scan a project, link log attacks to weak code, and propose reviewed patches. A separate model-backed team implements tasks you describe. |
+```sh
+sentineld logs access.log --min-severity MEDIUM        # analyse a log
+sentineld scan GET "/?user=admin'--&page=1"            # inspect one request
+sentineld host                                         # look over this machine
+sentineld sentry --ports 23,2323,3389 --host 0.0.0.0   # decoy ports, on every interface
+sentineld agents run . --log access.log                # scan a project and link it to a log
+```
 
-## Quick start
-
-### As a library
+Add `--json` to any command. Exit codes: `0` clean, `1` findings, `2` error or incomplete scan.
 
 ```python
-from sentineld import scan_request, LogAnalyzer, scan_host
+from sentineld import NetSentry, scan_request
 
-# 1. Inspect a single request (e.g. in WSGI/ASGI middleware)
-for f in scan_request("GET", "/item?id=1%2527%2520OR%25201=1"):
-    print(f.severity, f.category, f.technique, "-", f.description)
+for f in scan_request("POST", "/login", {"User-Agent": "Mozilla/5.0"}, '{"user": "admin\'--"}'):
+    print(f.severity.name, f.category, f.technique)      # MEDIUM sqli quote_comment
 
-# 2. Analyze an access log
-a = LogAnalyzer()
-with open("/var/log/nginx/access.log") as fh:
-    a.feed_lines(fh)
-for f in a.summary():
-    print(f)
-print("Top offenders:", a.top_offenders())
-
-# 3. Check a host you own
-for ioc in scan_host(extra_artifacts=[".cache/recon", "*.scan"]):
-    print(ioc)
+# The default, 127.0.0.1, only sees this machine.
+with NetSentry(ports=[2323], on_event=print, bind_host="0.0.0.0"):
+    input("Press Enter to stop\n")
 ```
 
-### Decoy-port sentry
+`scan_request` also accepts bytes, as ASGI servers pass them.
 
-```python
-from sentineld import NetSentry
+> **Alert first, block later.** A match is a signal, not a verdict. Start from `--min-severity MEDIUM`, watch your own
+> traffic, and only then think about blocking.
 
-# The default, 127.0.0.1, only sees this machine. 0.0.0.0 listens on all interfaces.
-with NetSentry(ports=[23, 2323, 3389], on_event=print, bind_host="0.0.0.0") as sentry:
-    input("Sentry running. Press Enter to stop...\n")
-print(sentry.offenders())
-```
+<a id="monitoring"></a>
 
-### Command line
+<img src="docs/assets/readme/h-05.png" width="100%" alt="05 Monitoring">
 
-```bash
-# Analyze a log (exits 1 if anything at/above the threshold is found — good for cron/CI)
-sentineld --min-severity MEDIUM logs examples/sample_access.log
-
-# Scan one request
-sentineld scan GET "/login?u=admin'/*!50000UNION*/select" --header "User-Agent: sqlmap/1.7"
-
-# Inspect the local host
-sentineld host --artifact ".cache/recon" --port 55553:RPC
-
-# Run a decoy sentry (without --host it only sees connections from this machine)
-sentineld sentry --ports 23,2323,3389 --host 0.0.0.0
-```
-
-Add `--json` to any command for machine-readable output. Exit codes: 0 clean,
-1 findings at or above `--min-severity`, 2 error or incomplete scan.
-
-## Continuous monitoring
-
-```bash
+```sh
 sentineld --min-severity MEDIUM logs /var/log/nginx/access.log --follow --json
 journalctl -fu nginx -o cat | sentineld logs - --follow
 ```
 
-`--follow` starts at the end of the file, survives log rotation and reports each
-finding as soon as its line arrives. Without it, a log is read to the end first.
-Memory stays bounded: the 20,000 most recent addresses are remembered, an address
-starts afresh after 30 minutes of silence, and the same technique from the same
-address is repeated at most every 5 minutes. To run it as a service:
+`--follow` starts at the end of the file, survives log rotation and writes one alert per line as it happens. Memory
+stays bounded: the 20,000 most recent addresses are remembered, an address starts afresh after 30 minutes of silence,
+and the same technique from the same address is repeated at most every 5 minutes. In Python, use `LiveAnalyzer` and
+`follow` from `sentineld.live`.
+
+Behind a proxy or CDN, have the web server log the real client address: `X-Forwarded-For` is not read.
+
+<details>
+<summary><b>Run it as a systemd service</b></summary>
 
 ```ini
 # /etc/systemd/system/sentineld.service
@@ -120,46 +122,58 @@ SupplementaryGroups=adm
 WantedBy=multi-user.target
 ```
 
-In Python, use `sentineld.live.LiveAnalyzer` and `sentineld.live.follow`. Behind a
-proxy or CDN, have the web server log the real client address; `X-Forwarded-For` is
-not read.
+</details>
 
-## The agent team
+<a id="agents"></a>
 
-```bash
-sentineld agents list
+<img src="docs/assets/readme/h-06.png" width="100%" alt="06 Agents">
+
+```sh
 sentineld agents run .                                   # everything that applies
-sentineld agents run . --log access.log                  # correlate attacks with code
-sentineld agents run . --patch fixes.patch --run-tests   # write tested fixes as a patch
-sentineld agents run . --format sarif --output out.sarif # for code-scanning tools
+sentineld agents run . --patch fixes.patch --run-tests   # tested fixes as a patch
+sentineld agents run . --format sarif --output out.sarif # for code scanning
 ```
 
 | Team | Agent | Job |
-|------|-------|-----|
-| security | `secrets` | Hard-coded keys, tokens and passwords (always shown redacted) |
-| security | `python-security` | Injection, unsafe deserialisation, TLS, weak crypto, via the syntax tree |
-| security | `polyglot-security` | JavaScript/TypeScript, PHP and shell: injection, XSS, SSRF, path traversal and more, following request input to the call |
-| security | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
-| security | `dependencies` | Unpinned and look-alike packages; known advisories from local OSV files |
-| security | `integrity` | Files changed since `sentineld agents snapshot` |
-| security | `log-hunter` | Attack traffic in access logs |
-| security | `host-inspector` | `scan_host` on this machine (`--host-scan`) |
-| security | `correlator` | Matches attack types in the logs with weaknesses in the code |
-| security | `responder` | Suggests a blocklist; never applies it, and holds back internal and `--allow-ip` addresses |
-| dev | `code-reviewer` | Complexity, bare except, mutable defaults, unused imports |
-| dev | `test-planner` | Public code that no test mentions |
-| dev | `fixer` | Patches for `yaml.load`, missing `requests` timeouts and mutable defaults |
-| dev | `patch-reviewer` | Rejects patches that do not parse, add a weakness or change the public API |
-| dev | `test-runner` | Runs pytest before and after; drops patches that break it (`--run-tests`) |
+|---|---|---|
+| Security | `secrets` | Hard-coded keys, tokens and passwords, always shown redacted |
+| Security | `python-security` | Injection, unsafe deserialisation, TLS and weak crypto, from the syntax tree |
+| Security | `polyglot-security` | JavaScript/TypeScript, PHP and shell: follows request input to the dangerous call |
+| Security | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
+| Security | `dependencies` | Unpinned and look-alike packages; known advisories from local OSV files |
+| Security | `integrity` | Files changed since `sentineld agents snapshot` |
+| Security | `log-hunter` | Attack traffic in access logs |
+| Security | `host-inspector` | Offensive tools and listeners on this machine (`--host-scan`) |
+| Security | `correlator` | Matches attack types in the log with weaknesses in the code |
+| Security | `responder` | Suggests a blocklist and never applies it |
+| Development | `code-reviewer` | Complexity, bare except, mutable defaults, unused imports |
+| Development | `test-planner` | Public code that no test mentions |
+| Development | `fixer` | Patches for `yaml.load`, missing `requests` timeouts and mutable defaults |
+| Development | `patch-reviewer` | Rejects patches that do not parse, add a weakness or change the public API |
+| Development | `test-runner` | Runs pytest before and after, drops patches that break it (`--run-tests`) |
 
-Agents run in parallel, each after the ones it depends on. One that fails or
-times out is reported, the rest continue, and the exit code is 2.
+To live with old findings, put `# sentineld: ignore[RULE]` on a line, or record them with `--write-baseline base.json`
+and pass `--baseline base.json` to see only what is new.
 
-**Living with findings.** Put `# sentineld: ignore[RULE]` on a line, or record the
-current state with `--write-baseline base.json` and pass `--baseline base.json`
-to see only what is new.
+### The model-backed team
 
-**Your own agent:**
+```sh
+export ANTHROPIC_API_KEY=...
+sentineld dev "Add an --exclude option to the logs command" . --allow-upload --run-tests --patch change.patch
+```
+
+An architect plans, a coder writes, a test author adds tests and a security reviewer judges the diff. Ordinary code
+stands between them and cannot be overruled: it refuses paths outside the project, files that run by themselves (CI,
+dotfiles, `setup.py`, `package.json`, ...), new secrets and weaknesses, and failing tests. Nothing the model wrote runs
+before the review.
+
+- **Files leave your machine,** so `--allow-upload` is required. Files with a secret, or a name that suggests one, are
+  held back, but detection is not perfect.
+- **API use is billed.** `--max-calls` caps it (default 20). `--model` or `SENTINELD_MODEL` picks the model.
+- It has been tested against a local stand-in for the API, not yet against the real one.
+
+<details>
+<summary><b>Write your own agent</b></summary>
 
 ```python
 from sentineld import Severity
@@ -175,70 +189,66 @@ class TodoAgent(Agent):
 report = Orchestrator([*select_agents(), TodoAgent()]).run(AgentContext.for_path("."))
 ```
 
-### Model-backed development team
+`DevTeam(path, provider)` works with any object that has a `complete(role, system, prompt, schema)` method.
 
-```bash
-export ANTHROPIC_API_KEY=...
-sentineld dev "Add an --exclude option to the logs command" . \
-    --allow-upload --run-tests --patch change.patch
+</details>
+
+<a id="measured"></a>
+
+<img src="docs/assets/readme/h-07.png" width="100%" alt="07 Measured">
+
+Public data that was not looked at while tuning, at `MEDIUM` and above:
+
+| HttpParams data set | Values | Found |
+|---|---:|---:|
+| SQL injection | 10,852 | 93.6% |
+| XSS | 532 | 70.9% |
+| Command injection | 89 | 64.0% |
+| Path traversal | 290 | 50.7% |
+| Ordinary values | 19,304 | 0 false alarms |
+
+On 5,000 paragraphs of a Turkish JavaScript tutorial, 0.08% raised a false alarm, or 1.36% with code samples included.
+There is no production traffic in these numbers. Method, more data and what is missed: [`benchmarks/`](benchmarks/README.md).
+
+<a id="limits"></a>
+
+<img src="docs/assets/readme/h-08.png" width="100%" alt="08 Limits">
+
+- **`--run-tests` is not a sandbox.** It works on a copy and passes on only harmless environment variables, but it runs
+  the project's code, which can also forge its own passing report. Do not use it on code you do not trust.
+- **It misses things and raises false alarms.** A clean report is not proof of safety. Attack code quoted in a tutorial
+  looks like an attack.
+- **Values are followed within one file,** and `correlator` matches by type, not by tracing a request.
+- **Logs:** Common and Combined formats only. Slow or distributed password guessing is not detected.
+- **Advisories** need exact versions and OSV files you provide with `--advisories`.
+- **Skipped:** files over 1 MB and folders such as `node_modules`, `vendor`, `build` and `dist`.
+- **A stalled run is ended** after 30 s of CPU time on one file (POSIX). The exit status is then not 0, 1 or 2.
+
+<a id="documentation"></a>
+
+<img src="docs/assets/readme/h-09.png" width="100%" alt="09 Documentation">
+
+- [`CHANGELOG.md`](CHANGELOG.md): what changed, including severities
+- [`benchmarks/README.md`](benchmarks/README.md): how detection was measured, and its weak spots
+- [`examples/sample_access.log`](examples/sample_access.log): a log to try it on
+
+```sh
+pip install -e ".[host,dev]"
+python -m pytest -q                  # the tests, no internet needed
+python -m benchmarks.evaluate        # the bundled benchmark
 ```
 
-An architect plans, a coder implements, a test author writes tests and a security
-reviewer judges the diff; objections go back to the coder for up to `--rounds`
-rounds. Between them sits a gate of ordinary code that the model cannot overrule:
-it refuses paths outside the project, files that run by themselves (CI, dotfiles,
-`setup.py`, `pyproject.toml`, `package.json`, `conftest.py`, ...), new secrets, new
-weaknesses, code that does not parse and, with `--run-tests`, failing tests. Tests
-run only after the reviewer approved, so change those files yourself.
+<a id="license"></a>
 
-- **Files leave your machine.** The file list and relevant files go to the API, so
-  `--allow-upload` is required. `.env*` files and files where a secret is found
-  are withheld, but detection is not perfect.
-- **API use is billed.** `--max-calls` caps it (default 20). The model is
-  `claude-opus-5-6` unless you set `--model` or `SENTINELD_MODEL`.
-- Any object with a `complete(role, system, prompt, schema)` method can replace
-  the client: `DevTeam(path, provider)`.
+<img src="docs/assets/readme/h-10.png" width="100%" alt="10 License">
 
-### Limits
+**Code.** MIT, see [`LICENSE`](LICENSE).
 
-- `--run-tests` executes the project's code. It works on a copy and passes
-  on only harmless environment variables, but it is **not a sandbox**: do not use it
-  on code you do not trust.
-  The code under test can also cheat: it can forge its own passing report or weaken a
-  test. Read a patch before you trust it.
-- One file that keeps the CPU busy for 30 s without a pause ends the whole run (POSIX);
-  the exit status is then neither 0, 1 nor 2.
-- Static analysis misses things and raises false alarms. A clean report is not
-  proof of safety. Values are followed within one file only, and `correlator` matches by type, not by tracing a request.
-- Advisory matching needs exact versions and ignores pre-release suffixes.
-- Files over 1 MB and folders such as `node_modules`, `vendor`, `build` and
-  `dist` are not scanned.
+**Mascot.** The Shizu character, its artwork and the name "Shizu" are © 2026 shizukaprotect, all rights reserved, and
+not covered by the MIT License. Modified versions need their own name and mascot, see
+[`LICENSE-mascot.txt`](docs/assets/readme/LICENSE-mascot.txt).
 
-## Integration ideas
-
-- **WSGI/ASGI middleware** — call `scan_request` on each request; log or block on `CRITICAL`.
-- **Log pipeline** — `sentineld logs access.log --follow --json` writes one JSON object per
-  finding, as it happens, for your SIEM. See [Continuous monitoring](#continuous-monitoring).
-- **Honeypot / blocklist** — feed `NetSentry` events into fail2ban or a firewall ipset.
-- **IR triage** — run `sentineld host --json` during incident response on a suspect box.
-
-> **Blocking note:** signature matching is a *signal*, not a verdict. Alert first,
-> tune thresholds against your own traffic, and only then consider blocking, to
-> avoid false positives on legitimate users. Alert from `--min-severity MEDIUM`; LOW
-> findings are context and do occur in ordinary traffic. Measured detection and
-> false-positive rates, and what is missed, are in [benchmarks/README.md](benchmarks/README.md).
-
-## Testing
-
-```bash
-pytest -q
-```
-
-## Scope & ethics
-
-`sentineld` is intended for defending systems **you own or are authorized to
-protect**. It detects and reports; it does not attack, exploit or retaliate.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+**From the same family:** [hushhound](https://github.com/shizukaprotect/hushhound) finds leaked secrets,
+[FrostKey](https://github.com/shizukaprotect/frostkey) encrypts in your browser,
+[ShizukaProtect](https://github.com/shizukaprotect/shizukalab) works on Lua, and
+[MediaShizu](https://github.com/shizukaprotect/mediashizu) is where Shizu swims.

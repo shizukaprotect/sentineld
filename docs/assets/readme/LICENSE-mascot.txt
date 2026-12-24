@@ -1,0 +1,15 @@
+Shizu mascot
+Copyright (C) 2026 shizukaprotect. All rights reserved.
+
+The Shizu character, its artwork (including the images in this folder) and the
+name "Shizu" are not covered by the MIT License of the sentineld source code.
+You may redistribute unmodified sentineld together with them. Modified versions
+must use their own name and mascot.
+
+The images set text in DM Sans, which is under the SIL Open Font License 1.1.
+
+
+Türkçe: Shizu karakteri, görselleri (bu klasördekiler dahil) ve "Shizu" adı
+sentineld kaynak kodunun MIT lisansı kapsamında değildir, tüm hakları saklıdır.
+sentineld'yi değiştirmeden bunlarla birlikte dağıtabilirsin. Değiştirilmiş
+sürümler kendi adını ve kendi maskotunu kullanmalıdır.

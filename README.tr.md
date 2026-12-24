@@ -1,0 +1,253 @@
+<div align="center">
+
+<img src="docs/assets/readme/hero-tr.jpg" width="100%" alt="sentineld: isteklerde, loglarda ve kodda web saldırılarını fark eder. Fok Shizu güneş gözlüğü ve kulaklığıyla arkasına yaslanmış.">
+
+[English](README.md) · **Türkçe**
+
+**Python 3.9+**  ·  **Yalnızca standart kütüphane**  ·  **15 ajan**  ·  **Varsayılan olarak pasif**  ·  **MIT**
+
+[İş başında](#is-basinda) · [Öne çıkanlar](#one-cikanlar) · [Kurulum](#kurulum) · [Kullanım](#kullanim) · [Canlı izleme](#canli-izleme) · [Ajanlar](#ajanlar) · [Ölçümler](#olcumler) · [Sınırlar](#sinirlar) · [Değişiklikler](CHANGELOG.md)
+
+[![CI](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml/badge.svg)](https://github.com/shizukaprotect/sentineld/actions/workflows/ci.yml)
+
+</div>
+
+sentineld tarayıcıların, fuzzer'ların, botların ve otomatik saldırı araçlarının bıraktığı izleri fark eder: HTTP
+isteklerinde, erişim loglarında, kendi makinelerinde, kullanılmayan portlarda ve kaynak kodunda. **Shizu** nöbet
+tutar, yalnızca izler.
+
+> **Yalnızca tespit.** Projede istismar kodu veya saldırı trafiği yoktur. Ancak sen istersen bir şeyi değiştirir,
+> çalıştırır ya da gönderir: `--apply` düzeltmeleri yazar, `--run-tests` testlerini çalıştırır, `sentineld dev`
+> dosyaları bir model API'sine gönderir. Sana ait olan ya da korumaya yetkili olduğun sistemlerde kullan.
+
+<a id="is-basinda"></a>
+
+<img src="docs/assets/readme/h-01-tr.png" width="100%" alt="01 İş başında">
+
+<img src="docs/assets/readme/logs.png" width="100%" alt="sentineld logs: örnek logda sqlmap tarayıcısı, SQL enjeksiyonu, XSS ve dizin gezme bulundu">
+
+<img src="docs/assets/readme/agents.png" width="100%" alt="sentineld agents run: correlator, logdaki SQL enjeksiyonu denemelerini app.py içindeki zayıf sorguya bağlıyor, fixer'ın onaylı bir yaması var">
+
+<sub>Örnek log ve yedi satırlık deneme uygulaması için gerçek çıktı, ana bulgulara kısaltıldı.</sub>
+
+<a id="one-cikanlar"></a>
+
+<img src="docs/assets/readme/h-02-tr.png" width="100%" alt="02 Öne çıkanlar">
+
+<img src="docs/assets/readme/highlights-tr.jpg" width="100%" alt="Tespit: alan alan. İzleme: olduğu anda. Ajanlar: 15 ajanlık ekip. Geliştirme: yazar, sonra kanıtlar.">
+
+**Tespit**
+
+- **Web saldırıları.** SQL, NoSQL, LDAP ve komut enjeksiyonu, XSS, dizin gezme, SSTI, JNDI (Log4Shell), XXE, SSRF ve CRLF.
+- **Kılık değiştirseler de.** Katmanlı URL kodlaması, HTML varlıkları, SQL yorumları, uzatılmış UTF-8, null bayt ve karışık harf.
+- **Her alan ayrı ayrı.** Sorgu parametreleri, form alanları ve JSON metinleri tek tek taranır.
+- **Loglardaki davranış.** Tarayıcı araçların kimliği, istek patlaması, yol keşfi ve 404 denemeleri.
+- **Tuzak portlar ve makineler.** Kullanılmayan portları kimin yokladığını kaydeder, makinende saldırı aracı arar.
+
+**Kodunu koruma**
+
+- **15 ajan aynı anda.** Biri çökerse bildirilir, diğerleri sürer.
+- **Saldırıdan zayıf noktaya.** Logdaki SQL enjeksiyonu denemesi, koddaki güvensiz sorguyu işaret eder.
+- **Daha güvenilir yamalar.** Her yama incelenir, `--run-tests` ile testlerinden de geçmek zorundadır.
+- **Düzenine uyar.** JSON, Markdown ve SARIF raporları, baseline ve CI için çıkış kodları.
+
+<a id="kurulum"></a>
+
+<img src="docs/assets/readme/h-03-tr.png" width="100%" alt="03 Kurulum">
+
+```sh
+git clone https://github.com/shizukaprotect/sentineld
+cd sentineld
+pip install .              # başka paket gerekmez
+pip install ".[host]"      # isteğe bağlı: daha ayrıntılı makine taraması için psutil
+```
+
+<a id="kullanim"></a>
+
+<img src="docs/assets/readme/h-04-tr.png" width="100%" alt="04 Kullanım">
+
+```sh
+sentineld logs access.log --min-severity MEDIUM        # bir logu incele
+sentineld scan GET "/?user=admin'--&page=1"            # tek bir isteği incele
+sentineld host                                         # bu makineye bak
+sentineld sentry --ports 23,2323,3389 --host 0.0.0.0   # tuzak portlar, tüm arayüzlerde
+sentineld agents run . --log access.log                # projeyi tara ve logla eşleştir
+```
+
+Her komuta `--json` ekleyebilirsin. Çıkış kodları: `0` temiz, `1` bulgu var, `2` hata veya eksik tarama.
+
+```python
+from sentineld import NetSentry, scan_request
+
+for f in scan_request("POST", "/login", {"User-Agent": "Mozilla/5.0"}, '{"user": "admin\'--"}'):
+    print(f.severity.name, f.category, f.technique)      # MEDIUM sqli quote_comment
+
+# Varsayılan 127.0.0.1 yalnızca bu makineyi görür.
+with NetSentry(ports=[2323], on_event=print, bind_host="0.0.0.0"):
+    input("Durdurmak için Enter\n")
+```
+
+`scan_request`, ASGI sunucularının verdiği gibi bytes da kabul eder.
+
+> **Önce uyar, sonra engelle.** Eşleşme bir işarettir, hüküm değil. `--min-severity MEDIUM` ile başla, kendi trafiğini
+> izle, engellemeyi ancak ondan sonra düşün.
+
+<a id="canli-izleme"></a>
+
+<img src="docs/assets/readme/h-05-tr.png" width="100%" alt="05 Canlı izleme">
+
+```sh
+sentineld --min-severity MEDIUM logs /var/log/nginx/access.log --follow --json
+journalctl -fu nginx -o cat | sentineld logs - --follow
+```
+
+`--follow` dosyanın sonundan başlar, log döndürülse de sürer ve her uyarıyı olduğu anda tek satır olarak yazar. Bellek
+sınırlı kalır: en son görülen 20.000 adres hatırlanır, 30 dakika sessiz kalan adres baştan başlar, aynı adresten aynı
+teknik en çok 5 dakikada bir tekrarlanır. Python'da `sentineld.live` içindeki `LiveAnalyzer` ve `follow` kullanılır.
+
+Vekil sunucu veya CDN arkasındaysan web sunucusu gerçek istemci adresini loglasın: `X-Forwarded-For` okunmaz.
+
+<details>
+<summary><b>systemd servisi olarak çalıştır</b></summary>
+
+```ini
+# /etc/systemd/system/sentineld.service
+[Service]
+ExecStart=/usr/local/bin/sentineld --min-severity MEDIUM logs /var/log/nginx/access.log --follow --json
+Restart=always
+DynamicUser=yes
+SupplementaryGroups=adm
+[Install]
+WantedBy=multi-user.target
+```
+
+</details>
+
+<a id="ajanlar"></a>
+
+<img src="docs/assets/readme/h-06-tr.png" width="100%" alt="06 Ajanlar">
+
+```sh
+sentineld agents run .                                   # uygun olan her şey
+sentineld agents run . --patch fixes.patch --run-tests   # test edilmiş düzeltmeler yama olarak
+sentineld agents run . --format sarif --output out.sarif # kod tarama araçları için
+```
+
+| Ekip | Ajan | Görevi |
+|---|---|---|
+| Güvenlik | `secrets` | Koda gömülü anahtar, token ve parolalar, hep maskeli gösterilir |
+| Güvenlik | `python-security` | Enjeksiyon, güvensiz deserialization, TLS ve zayıf kripto, sözdizimi ağacından |
+| Güvenlik | `polyglot-security` | JavaScript/TypeScript, PHP ve shell: istek girdisini tehlikeli çağrıya kadar izler |
+| Güvenlik | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
+| Güvenlik | `dependencies` | Sabitlenmemiş ve benzer adlı paketler; yerel OSV dosyalarından bilinen açıklar |
+| Güvenlik | `integrity` | `sentineld agents snapshot` sonrası değişen dosyalar |
+| Güvenlik | `log-hunter` | Erişim loglarındaki saldırı trafiği |
+| Güvenlik | `host-inspector` | Bu makinedeki saldırı araçları ve dinleyen portlar (`--host-scan`) |
+| Güvenlik | `correlator` | Logdaki saldırı türlerini koddaki zayıflıklarla eşleştirir |
+| Güvenlik | `responder` | Engelleme listesi önerir, asla uygulamaz |
+| Geliştirme | `code-reviewer` | Karmaşıklık, çıplak except, değişebilir varsayılanlar, kullanılmayan import |
+| Geliştirme | `test-planner` | Hiçbir testte geçmeyen genel kod |
+| Geliştirme | `fixer` | `yaml.load`, eksik `requests` zaman aşımı ve değişebilir varsayılanlar için yama |
+| Geliştirme | `patch-reviewer` | Ayrıştırılamayan, zayıflık ekleyen veya genel API'yi değiştiren yamayı reddeder |
+| Geliştirme | `test-runner` | pytest'i önce ve sonra çalıştırır, bozan yamayı atar (`--run-tests`) |
+
+Eski bulgularla yaşamak için satıra `# sentineld: ignore[KURAL]` yaz ya da `--write-baseline base.json` ile kaydedip
+`--baseline base.json` ver, yalnızca yenileri görürsün.
+
+### Model destekli ekip
+
+```sh
+export ANTHROPIC_API_KEY=...
+sentineld dev "logs komutuna --exclude seçeneği ekle" . --allow-upload --run-tests --patch change.patch
+```
+
+Mimar planlar, kodlayıcı yazar, test yazarı test ekler, güvenlik denetçisi farkı inceler. Aralarında sıradan kod durur
+ve onun sözü geçersiz kılınamaz: proje dışındaki yolları, kendiliğinden çalışan dosyaları (CI, noktalı dosyalar,
+`setup.py`, `package.json`, ...), yeni gizli anahtar ve zayıflıkları, başarısız testleri reddeder. Modelin yazdığı
+hiçbir şey incelemeden önce çalışmaz.
+
+- **Dosyalar makinenden çıkar,** bu yüzden `--allow-upload` zorunludur. İçinde gizli bilgi olan ya da adı bunu düşündüren
+  dosyalar gönderilmez, ama tespit kusursuz değildir.
+- **API kullanımı ücretlidir.** `--max-calls` sınır koyar (varsayılan 20). Modeli `--model` veya `SENTINELD_MODEL` seçer.
+- API'nin yerel bir taklidiyle denendi, gerçeğiyle henüz denenmedi.
+
+<details>
+<summary><b>Kendi ajanını yaz</b></summary>
+
+```python
+from sentineld import Severity
+from sentineld.agents import Agent, AgentContext, AgentFinding, AgentOutput, Orchestrator, select_agents
+
+class TodoAgent(Agent):
+    name, team, description = "todo", "dev", "Finds TODO comments"
+
+    def run(self, ctx):
+        return AgentOutput([AgentFinding("TODO", Severity.INFO, "Open TODO", f.path, i, line.strip())
+                            for f in ctx.files for i, line in enumerate(f.lines, 1) if "TODO" in line])
+
+report = Orchestrator([*select_agents(), TodoAgent()]).run(AgentContext.for_path("."))
+```
+
+`DevTeam(path, provider)`, `complete(role, system, prompt, schema)` metodu olan her nesneyle çalışır.
+
+</details>
+
+<a id="olcumler"></a>
+
+<img src="docs/assets/readme/h-07-tr.png" width="100%" alt="07 Ölçümler">
+
+Ayar yapılırken bakılmayan açık veri, `MEDIUM` ve üstü:
+
+| HttpParams veri seti | Değer | Yakalanan |
+|---|---:|---:|
+| SQL enjeksiyonu | 10.852 | %93,6 |
+| XSS | 532 | %70,9 |
+| Komut enjeksiyonu | 89 | %64,0 |
+| Dizin gezme | 290 | %50,7 |
+| Sıradan değerler | 19.304 | 0 yanlış alarm |
+
+Türkçe bir JavaScript eğitiminin 5.000 paragrafında yanlış alarm oranı %0,08, kod örnekleri de dahilken %1,36. Bu
+sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar: [`benchmarks/`](benchmarks/README.md) (İngilizce).
+
+<a id="sinirlar"></a>
+
+<img src="docs/assets/readme/h-08-tr.png" width="100%" alt="08 Sınırlar">
+
+- **`--run-tests` yalıtım sağlamaz.** Bir kopya üzerinde çalışır ve yalnızca zararsız ortam değişkenlerini aktarır, ama
+  projenin kodunu çalıştırır; o kod sahte "geçti" raporu da üretebilir. Güvenmediğin kodda kullanma.
+- **Kaçırır ve yanlış alarm verir.** Temiz rapor güvenlik kanıtı değildir. Bir eğitim yazısındaki saldırı örneği de
+  saldırı gibi görünür.
+- **Değerler tek dosya içinde izlenir,** `correlator` da isteği takip etmez, türe göre eşleştirir.
+- **Loglar:** yalnızca Common ve Combined biçimleri. Yavaş veya dağıtık parola denemeleri yakalanmaz.
+- **Bilinen açıklar** için kesin sürüm ve `--advisories` ile vereceğin OSV dosyaları gerekir.
+- **Atlananlar:** 1 MB'tan büyük dosyalar ve `node_modules`, `vendor`, `build`, `dist` gibi klasörler.
+- **Takılan tarama sonlandırılır:** tek dosyada 30 sn işlemci süresinden sonra (POSIX). Çıkış kodu o zaman 0, 1 veya 2 olmaz.
+
+<a id="belgeler"></a>
+
+<img src="docs/assets/readme/h-09-tr.png" width="100%" alt="09 Belgeler">
+
+- [`CHANGELOG.md`](CHANGELOG.md): değişiklikler, önem dereceleri dahil (İngilizce)
+- [`benchmarks/README.md`](benchmarks/README.md): tespitin nasıl ölçüldüğü ve zayıf yanları (İngilizce)
+- [`examples/sample_access.log`](examples/sample_access.log): denemek için örnek log
+
+```sh
+pip install -e ".[host,dev]"
+python -m pytest -q                  # testler, internet gerekmez
+python -m benchmarks.evaluate        # paketteki ölçüm
+```
+
+<a id="lisans"></a>
+
+<img src="docs/assets/readme/h-10-tr.png" width="100%" alt="10 Lisans">
+
+**Kod.** MIT, bkz. [`LICENSE`](LICENSE).
+
+**Maskot.** Shizu karakteri, görselleri ve "Shizu" adı © 2026 shizukaprotect, tüm hakları saklıdır ve MIT lisansının
+kapsamında değildir. Değiştirilmiş sürümler kendi adını ve kendi maskotunu kullanır, bkz.
+[`LICENSE-mascot.txt`](docs/assets/readme/LICENSE-mascot.txt).
+
+**Aynı aileden:** [hushhound](https://github.com/shizukaprotect/hushhound) sızan gizli anahtarları bulur,
+[FrostKey](https://github.com/shizukaprotect/frostkey) tarayıcında şifreler,
+[ShizukaProtect](https://github.com/shizukaprotect/shizukalab) Lua için çalışır,
+[MediaShizu](https://github.com/shizukaprotect/mediashizu) ise Shizu'nun yüzdüğü yerdir.
