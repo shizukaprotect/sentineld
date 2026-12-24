@@ -1,7 +1,7 @@
 """
 Command-line interface for sentineld.
 
-    sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow]
+    sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
     sentineld scan "GET" "/path?x=..." [--body STR]
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
     sentineld sentry --ports 23,2323,3389 [--host 127.0.0.1]
@@ -61,9 +61,15 @@ def _stdin():
     return sys.stdin
 
 
+def _log_options(args) -> dict:
+    return {"burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
+            "login_window_seconds": args.login_window, "login_failures": args.login_failures,
+            "trusted_proxies": args.trusted_proxy or []}
+
+
 def _cmd_follow(args) -> int:
     """Report each finding as soon as its line arrives, one per output line."""
-    live = LiveAnalyzer(burst_window_seconds=args.burst_window, burst_threshold=args.burst_threshold)
+    live = LiveAnalyzer(**_log_options(args))
     alerted = False
     try:
         for line in _stdin() if args.access_log == "-" else follow(args.access_log):
@@ -88,10 +94,7 @@ def _cmd_follow(args) -> int:
 def _cmd_logs(args) -> int:
     if args.follow:
         return _cmd_follow(args)
-    analyzer = LogAnalyzer(
-        burst_window_seconds=args.burst_window,
-        burst_threshold=args.burst_threshold,
-    )
+    analyzer = LogAnalyzer(**_log_options(args))
     if args.access_log == "-":
         src = _stdin()
     else:
@@ -182,12 +185,18 @@ def build_parser() -> argparse.ArgumentParser:
                         help="INFO|LOW|MEDIUM|HIGH|CRITICAL (default LOW)")
     sub = p.add_subparsers(dest="command", required=True)
 
-    pl = sub.add_parser("logs", parents=[common], help="analyze a web access log")
+    pl = sub.add_parser("logs", parents=[common], help="analyze a web access log (Common, Combined or JSON)")
     pl.add_argument("access_log", help="path to access log, or - for stdin")
     pl.add_argument("--follow", action="store_true",
                     help="keep reading and report findings as they happen (with --json, one object per line)")
     pl.add_argument("--burst-window", type=int, default=60)
     pl.add_argument("--burst-threshold", type=int, default=100)
+    pl.add_argument("--login-window", type=int, default=21_600, metavar="SECONDS",
+                    help="how long refused logins add up (default 21600, 6 hours)")
+    pl.add_argument("--login-failures", type=int, default=20, metavar="N",
+                    help="refused logins from one address, or refused addresses, to report (default 20)")
+    pl.add_argument("--trusted-proxy", action="append", metavar="CIDR",
+                    help="your proxy's address or range; take the client from X-Forwarded-For (repeatable)")
     pl.set_defaults(func=_cmd_logs)
 
     ps = sub.add_parser("scan", parents=[common], help="scan a single request")

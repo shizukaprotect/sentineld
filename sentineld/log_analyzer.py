@@ -1,8 +1,9 @@
 """
 Access-log analyzer — find automated reconnaissance and attack traffic in
-web-server logs (Apache/Nginx Common & Combined formats).
+web-server logs (Common and Combined format, and JSON as written by Nginx, Caddy,
+Traefik and Cloudflare).
 
-It flags four things:
+It flags five things:
 
   1. Automation user-agents  : library clients and headless browsers that
                                scrapers / scanners commonly ship with.
@@ -12,6 +13,8 @@ It flags four things:
                                window (burst scanning).
   4. Enumeration spread      : a single IP touching many distinct paths and
                                generating lots of 404s (fuzzing/brute-forcing).
+  5. Password guessing       : refused logins piling up from one address, or
+                               from many addresses at once, over hours.
 
 Everything is computed from logs you already have. No network traffic is
 generated.
@@ -22,9 +25,11 @@ from __future__ import annotations
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Iterable, List, Optional
+from datetime import datetime
+from typing import Iterable, List, Optional, Sequence
 
+from .log_formats import Network, client_address, parse_json, parse_networks, parse_time, split_request
+from .logins import LoginWatch
 from .signatures import Finding, Severity, scan_payload, scan_target
 
 # Combined Log Format:
@@ -36,13 +41,11 @@ _COMBINED = re.compile(
     r'(?P<status>\d{3})\s+(?P<size>\S+)'
     r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)")?'
 )
-# "METHOD target HTTP/x" — the target may hold raw spaces when a client sends them.
-_REQUEST = re.compile(r"(?P<method>[A-Za-z]+)\s+(?P<path>\S.*)$")
-_PROTOCOL = re.compile(r"HTTP/[\d.]+$")
 # Apache/Nginx escape quotes, backslashes and control bytes inside quoted fields.
 _LOG_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|(["\\]))')
 
-_TIME_FMT = "%d/%b/%Y:%H:%M:%S %z"
+# Nginx's stock "main" format ends with "$http_x_forwarded_for".
+_FORWARDED = re.compile(r'\s+"([^"\\]*)"')
 
 # User-agent substrings that indicate a non-browser automation client. These are
 # deliberately generic: they match the default UAs of common HTTP libraries,
@@ -97,49 +100,43 @@ def _unescape(value: str) -> str:
     return _LOG_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], value)
 
 
-def _timestamp(text: str) -> Optional[datetime]:
-    try:
-        return datetime.strptime(text, _TIME_FMT)
-    except ValueError:
-        pass
-    try:                        # nginx $time_iso8601; Python 3.9 does not know "Z"
-        ts = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", text))
-    except ValueError:
-        return None
-    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
-
-
-def parse_line(line: str) -> Optional[LogEvent]:
-    """Parse one Combined/Common log line into a :class:`LogEvent`, or None.
+def parse_line(line: str, trusted_proxies: Sequence[Network] = ()) -> Optional[LogEvent]:
+    """Parse one Combined, Common or JSON log line into a :class:`LogEvent`, or None.
 
     A malformed request line (e.g. a TLS handshake sent to an HTTP port) still
     yields an event, with an empty ``method`` and the raw text as ``path``.
+
+    If the line was logged for one of *trusted_proxies* and holds an
+    X-Forwarded-For header, ``ip`` is the address that reached the proxy.
     """
-    m = _COMBINED.match(line.strip())
-    if not m:
-        return None
-    gd = m.groupdict()
-    ts = _timestamp(gd["time"])
-    try:
-        size = int(gd["size"]) if gd["size"] not in ("-", None) else 0
-    except ValueError:
-        size = 0
-    request = _unescape(gd["request"])
-    rm = _REQUEST.match(request)
-    path = rm["path"] if rm else request
-    if rm:
-        path = _PROTOCOL.sub("", path).rstrip()
-    return LogEvent(
-        ip=gd["ip"],
-        time=ts,
-        method=rm["method"] if rm else "",
-        path=path,
-        status=int(gd["status"]),
-        size=size,
-        referer=_unescape(gd["referer"] or ""),
-        ua=None if gd["ua"] is None else _unescape(gd["ua"]),
-        raw=line.rstrip("\n"),
-    )
+    text = line.strip()
+    if text.startswith("{"):
+        parts = parse_json(text)
+        if parts is None:
+            return None
+        forwarded = parts.pop("forwarded")
+        event = LogEvent(raw=line.rstrip("\n"), **parts)
+    else:
+        m = _COMBINED.match(text)
+        if not m:
+            return None
+        method, path = split_request(_unescape(m["request"]))
+        event = LogEvent(
+            ip=m["ip"],
+            time=parse_time(m["time"]),
+            method=method,
+            path=path,
+            status=int(m["status"]),
+            size=int(m["size"]) if m["size"].isdecimal() else 0,
+            referer=_unescape(m["referer"] or ""),
+            ua=None if m["ua"] is None else _unescape(m["ua"]),
+            raw=line.rstrip("\n"),
+        )
+        tail = _FORWARDED.match(text, m.end()) if trusted_proxies and m["ua"] is not None else None
+        forwarded = tail[1] if tail else ""
+    if trusted_proxies and forwarded:
+        event.ip = client_address(event.ip, forwarded, trusted_proxies)
+    return event
 
 
 class LogAnalyzer:
@@ -159,24 +156,32 @@ class LogAnalyzer:
         enum_distinct_paths: int = 50,
         enum_404_threshold: int = 30,
         max_paths: int = 10_000,
+        login_window_seconds: int = 21_600,
+        login_failures: int = 20,
+        trusted_proxies: Iterable[str] = (),
     ):
         self.burst_window = burst_window_seconds
         self.burst_threshold = burst_threshold
         self.enum_distinct_paths = enum_distinct_paths
         self.enum_404_threshold = enum_404_threshold
         self.max_paths = max(max_paths, enum_distinct_paths)     # remembered per address
+        self._proxies = parse_networks(trusted_proxies)
+        self._logins = LoginWatch(login_window_seconds, login_failures)
         self._state: dict[str, _IpState] = defaultdict(_IpState)
         self._emitted_burst: set[str] = set()
         self.findings: List[Finding] = []
         self.parsed_lines = 0
-        self.unparsed_lines = 0   # non-blank lines in neither log format
+        self.unparsed_lines = 0   # non-blank lines in no known log format
 
     # -- ingestion --------------------------------------------------------- #
+
+    def parse(self, line: str) -> Optional[LogEvent]:
+        return parse_line(line, self._proxies)
 
     def feed_lines(self, lines: Iterable[str]) -> List[Finding]:
         new: List[Finding] = []
         for line in lines:
-            ev = parse_line(line)
+            ev = self.parse(line)
             if ev is not None:
                 self.parsed_lines += 1
                 new += self.feed_event(ev)
@@ -196,6 +201,7 @@ class LogAnalyzer:
         new += self._check_user_agent(ev)
         new += self._check_payloads(ev, st)
         new += self._check_burst(ev, st)
+        new += self._check_logins(ev)
         self.findings += new
         return new
 
@@ -244,6 +250,19 @@ class LogAnalyzer:
                            f"{len(st.times)} requests from {ev.ip} within "
                            f"{self.burst_window}s — burst scanning.")]
 
+    def _check_logins(self, ev: LogEvent) -> List[Finding]:
+        tries, addresses = self._logins.feed(ev.ip, ev.time, ev.method, ev.path, ev.status)
+        hours, new = f"{self._logins.window / 3600:g} h", []
+        if tries:
+            new.append(self._find(ev, "auth", "password_guessing", Severity.MEDIUM,
+                                  f"{tries} refused logins from {ev.ip} within {hours}."))
+        if addresses:                           # no address tag: this is not about the last one
+            new.append(Finding("auth", "credential_spray", Severity.MEDIUM,
+                               f"{addresses} addresses were refused a login within {hours} and hardly any got in — "
+                               "guessing spread over many addresses.",
+                               where="aggregate", evidence=ev.path[:120]))
+        return new
+
     # -- reporting --------------------------------------------------------- #
 
     def summary(self) -> List[Finding]:
@@ -276,7 +295,8 @@ class LogAnalyzer:
         return out
 
     def forget(self, ip: str) -> None:
-        """Drop everything remembered about an address."""
+        """Drop what is remembered about an address, except its refused logins: these
+        have a window of their own, since slow guessing is mostly silence."""
         self._state.pop(ip, None)
         self._emitted_burst.discard(ip)
 

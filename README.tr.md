@@ -107,7 +107,15 @@ journalctl -fu nginx -o cat | sentineld logs - --follow
 sınırlı kalır: en son görülen 20.000 adres hatırlanır, 30 dakika sessiz kalan adres baştan başlar, aynı adresten aynı
 teknik en çok 5 dakikada bir tekrarlanır. Python'da `sentineld.live` içindeki `LiveAnalyzer` ve `follow` kullanılır.
 
-Vekil sunucu veya CDN arkasındaysan web sunucusu gerçek istemci adresini loglasın: `X-Forwarded-For` okunmaz.
+Common, Combined ve JSON satırları okunur; JSON için Nginx (`escape=json`), Caddy, Traefik ve Cloudflare Logpush
+biçimleri tanınır.
+
+Vekil sunucu veya CDN arkasındaysan adreslerini `--trusted-proxy 10.0.0.0/8` ile bildir (birden çok kez yazılabilir).
+Logda varsa istemci adresi `X-Forwarded-For` içinden alınır: sana ait olmayan son adres. Daha soldakileri istemci
+uydurabilir.
+
+Reddedilen girişler 6 saat boyunca toplanır: tek adresten 20 tanesi `password_guessing`, neredeyse hiçbiri giremeyen
+20 adres `credential_spray` olur. `--login-window` ve `--login-failures` ile değiştirilir.
 
 <details>
 <summary><b>systemd servisi olarak çalıştır</b></summary>
@@ -220,7 +228,8 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
 - **Kaçırır ve yanlış alarm verir.** Temiz rapor güvenlik kanıtı değildir. Bir eğitim yazısındaki saldırı örneği de
   saldırı gibi görünür.
 - **Değerler tek dosya içinde izlenir,** `correlator` da isteği takip etmez, türe göre eşleştirir.
-- **Loglar:** yalnızca Common ve Combined biçimleri. Yavaş veya dağıtık parola denemeleri yakalanmaz.
+- **Loglar:** IIS ve AWS yük dengeleyici biçimleri okunmaz. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
+  ayrıca) anlaşılır; yanlış parolaya 200 dönen sitede görünmez. 6 saatte 20'den az deneme fark edilmez.
 - **Bilinen açıklar** için kesin sürüm ve `--advisories` ile vereceğin OSV dosyaları gerekir.
 - **Atlananlar:** 1 MB'tan büyük dosyalar ve `node_modules`, `vendor`, `build`, `dist` gibi klasörler.
 - **Takılan tarama sonlandırılır:** tek dosyada 30 sn işlemci süresinden sonra (POSIX). Çıkış kodu o zaman 0, 1 veya 2 olmaz.

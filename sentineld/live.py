@@ -20,7 +20,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Tuple
 
-from .log_analyzer import LogAnalyzer, parse_line
+from .log_analyzer import LogAnalyzer
 
 _MAX_LINE = 1_000_000
 
@@ -38,10 +38,11 @@ class LiveAnalyzer:
     Parameters:
       max_sources  : addresses remembered at once; the longest unseen go first.
       idle_after   : seconds of silence after which an address starts afresh, so
-                     that a visitor's pages do not add up over days.
+                     that a visitor's pages do not add up over days. Refused
+                     logins are kept for ``login_window_seconds`` instead.
       repeat_after : seconds before the same technique from the same address is
                      reported again.
-      thresholds   : passed to :class:`LogAnalyzer`.
+      thresholds   : passed to :class:`LogAnalyzer`, as is ``trusted_proxies``.
     """
 
     def __init__(self, max_sources: int = 20_000, idle_after: float = 1800.0, repeat_after: float = 300.0, **thresholds):
@@ -52,7 +53,7 @@ class LiveAnalyzer:
         self.parsed_lines = self.unparsed_lines = 0
 
     def feed(self, line: str) -> List[Dict[str, Any]]:
-        ev = parse_line(line)
+        ev = self._analyzer.parse(line)
         if ev is None:
             self.unparsed_lines += bool(line.strip())
             return []
@@ -69,7 +70,9 @@ class LiveAnalyzer:
                 continue
             source.alerted[key] = now
             alerts.append({
-                "time": ev.time.isoformat() if ev.time else None, "ip": ev.ip, "severity": f.severity.name,
+                "time": ev.time.isoformat() if ev.time else None,
+                "ip": ev.ip if f"ip:{ev.ip}" in f.tags else "-",        # "-": about many addresses
+                "severity": f.severity.name,
                 "category": f.category, "technique": f.technique, "description": f.description,
                 "where": f.where, "evidence": f.evidence, "status": ev.status,
             })

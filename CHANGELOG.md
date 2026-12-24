@@ -6,6 +6,11 @@
 - README in English and Turkish.
 - A parameter that starts with a single `../`, as in `?file=../config.php`, is MEDIUM.
   Images, styles and scripts are exempt.
+- JSON access logs are read: Nginx, Caddy, Traefik and Cloudflare Logpush.
+- `logs --trusted-proxy` takes the client address from `X-Forwarded-For`, ignoring what the
+  client itself put there.
+- Slow password guessing from one address (`password_guessing`) and guessing spread over many
+  (`credential_spray`). In live alerts the latter has `-` as its address.
 
 ## 1.3.0
 

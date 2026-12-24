@@ -442,7 +442,7 @@ class LogAgent(Agent):
                 analyzer.feed_lines(fh)
         groups: Dict[Tuple[str, str, str], list] = defaultdict(list)
         for f in analyzer.summary():
-            ip = next((t[3:] for t in f.tags if t.startswith("ip:")), "")
+            ip = next((t[3:] for t in f.tags if t.startswith("ip:")), "many addresses")
             groups[(ip, f.category, f.technique)].append(f)
         out: List[AgentFinding] = []
         categories: Dict[str, set] = defaultdict(set)

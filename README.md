@@ -108,7 +108,15 @@ stays bounded: the 20,000 most recent addresses are remembered, an address start
 and the same technique from the same address is repeated at most every 5 minutes. In Python, use `LiveAnalyzer` and
 `follow` from `sentineld.live`.
 
-Behind a proxy or CDN, have the web server log the real client address: `X-Forwarded-For` is not read.
+Common, Combined and JSON lines are read, the last as written by Nginx (`escape=json`), Caddy, Traefik and Cloudflare
+Logpush.
+
+Behind a proxy or CDN, name its addresses with `--trusted-proxy 10.0.0.0/8` (repeatable). The client is then taken from
+`X-Forwarded-For`, if the log holds it: the last address that is not one of yours, since anything further left can be
+made up by the client.
+
+Refused logins add up over 6 hours: 20 from one address is `password_guessing`; 20 addresses of which hardly any got in
+is `credential_spray`. Change this with `--login-window` and `--login-failures`.
 
 <details>
 <summary><b>Run it as a systemd service</b></summary>
@@ -221,7 +229,8 @@ There is no production traffic in these numbers. Method, more data and what is m
 - **It misses things and raises false alarms.** A clean report is not proof of safety. Attack code quoted in a tutorial
   looks like an attack.
 - **Values are followed within one file,** and `correlator` matches by type, not by tracing a request.
-- **Logs:** Common and Combined formats only. Slow or distributed password guessing is not detected.
+- **Logs:** no IIS or AWS load balancer formats. A refused login is recognised by status 401 or 403 (and on WordPress);
+  a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
 - **Advisories** need exact versions and OSV files you provide with `--advisories`.
 - **Skipped:** files over 1 MB and folders such as `node_modules`, `vendor`, `build` and `dist`.
 - **A stalled run is ended** after 30 s of CPU time on one file (POSIX). The exit status is then not 0, 1 or 2.
