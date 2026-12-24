@@ -15,7 +15,7 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple, Union
 
 from ..signatures import Severity
 from .base import SKIP_DIRS, Agent, AgentContext, AgentFinding, AgentOutput, Proposal, SourceFile
@@ -66,6 +66,28 @@ def mutable_defaults(function) -> List[Tuple[ast.arg, ast.expr]]:
             or (isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id in ("list", "dict", "set"))]
 
 
+def _is_literal_identity(node: ast.AST) -> bool:
+    """``x is "a"``, but not ``x is None`` or ``x is True``."""
+    return isinstance(node, ast.Compare) and any(
+        isinstance(o, (ast.Is, ast.IsNot)) and isinstance(c, ast.Constant)
+        and isinstance(c.value, (str, int, float, bytes)) and not isinstance(c.value, bool)
+        for o, c in zip(node.ops, node.comparators))
+
+
+def _check_function(n, max_complexity: int, max_lines: int, add) -> None:
+    score = complexity(n)
+    if score > max_complexity:
+        add(n, "DEV-COMPLEX", M, f"{n.name}() has complexity {score} (limit {max_complexity}).",
+            "Split it into smaller functions.")
+    length = (n.end_lineno or n.lineno) - n.lineno + 1
+    if length > max_lines:
+        add(n, "DEV-LONG", L, f"{n.name}() is {length} lines long (limit {max_lines}).",
+            "Split it into smaller functions.")
+    for arg, _ in mutable_defaults(n):
+        add(n, "DEV-MUTABLE-DEFAULT", M, f"{n.name}() shares the default of {arg.arg!r} between calls.",
+            "Default to None and create the value inside.")
+
+
 def scan_quality(source: SourceFile, max_complexity: int = 15, max_lines: int = 100) -> List[AgentFinding]:
     tree = source.tree
     if tree is None:
@@ -78,47 +100,48 @@ def scan_quality(source: SourceFile, max_complexity: int = 15, max_lines: int = 
 
     for n in ast.walk(tree):
         if isinstance(n, _FUNCTIONS):
-            score = complexity(n)
-            if score > max_complexity:
-                add(n, "DEV-COMPLEX", M, f"{n.name}() has complexity {score} (limit {max_complexity}).",
-                    "Split it into smaller functions.")
-            length = (n.end_lineno or n.lineno) - n.lineno + 1
-            if length > max_lines:
-                add(n, "DEV-LONG", L, f"{n.name}() is {length} lines long (limit {max_lines}).",
-                    "Split it into smaller functions.")
-            for arg, _ in mutable_defaults(n):
-                add(n, "DEV-MUTABLE-DEFAULT", M, f"{n.name}() shares the default of {arg.arg!r} between calls.",
-                    "Default to None and create the value inside.")
+            _check_function(n, max_complexity, max_lines, add)
         elif isinstance(n, ast.ExceptHandler) and n.type is None:
             add(n, "DEV-BARE-EXCEPT", M, "Bare except also catches KeyboardInterrupt and SystemExit.",
                 "Catch a specific exception.")
         elif isinstance(n, ast.Assert) and isinstance(n.test, ast.Tuple) and n.test.elts:
             add(n, "DEV-ASSERT-TUPLE", M, "Assertion on a tuple is always true.", "Remove the parentheses.")
-        elif isinstance(n, ast.Compare) and any(
-                isinstance(o, (ast.Is, ast.IsNot)) and isinstance(c, ast.Constant)
-                and isinstance(c.value, (str, int, float, bytes)) and not isinstance(c.value, bool)
-                for o, c in zip(n.ops, n.comparators)):
+        elif _is_literal_identity(n):
             add(n, "DEV-IS-LITERAL", M, "'is' compares identity, not the value of a literal.", "Use == or !=.")
     out += _unused_imports(source, tree)
     return out
 
 
-def _unused_imports(source: SourceFile, tree: ast.Module) -> List[AgentFinding]:
-    if source.name == "__init__.py":
-        return []
-    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-    # Quoted annotations and __all__ mention names as text.
-    words = {w for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-             and len(n.value) < 200 for w in re.findall(r"\w+", n.value)}
-    out = []
+def _mentioned_names(tree: ast.Module) -> Set[str]:
+    used: Set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name):
+            used.add(n.id)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200:
+            # Quoted annotations and __all__ mention names as text.
+            used.update(re.findall(r"\w+", n.value))
+    return used
+
+
+def _reviewable_imports(source: SourceFile, tree: ast.Module) -> Iterator[Union[ast.Import, ast.ImportFrom]]:
+    """Top-level imports, without ``__future__`` and those marked noqa."""
     for n in tree.body:
         if not isinstance(n, (ast.Import, ast.ImportFrom)) or getattr(n, "module", "") == "__future__":
             continue
-        if any("noqa" in line for line in source.lines[n.lineno - 1:n.end_lineno]):
-            continue
+        if not any("noqa" in line for line in source.lines[n.lineno - 1:n.end_lineno]):
+            yield n
+
+
+def _unused_imports(source: SourceFile, tree: ast.Module) -> List[AgentFinding]:
+    if source.name == "__init__.py":
+        return []
+    mentioned = _mentioned_names(tree)
+    out = []
+    for n in _reviewable_imports(source, tree):
         for a in n.names:
             local = a.asname or a.name.split(".")[0]
-            if a.name != "*" and a.asname != a.name and local not in used and local not in words:
+            # "import x as x" is the convention for a deliberate re-export.
+            if a.name != "*" and a.asname != a.name and local not in mentioned:
                 out.append(AgentFinding("DEV-UNUSED-IMPORT", I, f"{local!r} is imported but never used.",
                                         source.path, n.lineno, f"import {local}", "Remove it."))
     return out
@@ -134,6 +157,19 @@ class QualityAgent(Agent):
 
     def run(self, ctx: AgentContext) -> AgentOutput:
         return AgentOutput([f for s in ctx.python_files() for f in scan_quality(s)])
+
+
+def _untested(source: SourceFile, words: Set[str]) -> Optional[AgentFinding]:
+    """A finding for the public names of *source* that are not among *words*."""
+    if source.is_test or source.tree is None or source.name in ("setup.py", "__main__.py"):
+        return None
+    missing = [n for n in source.tree.body if isinstance(n, _FUNCTIONS + (ast.ClassDef,))
+               and not n.name.startswith("_") and n.name not in words]
+    if not missing:
+        return None
+    names = ", ".join(n.name for n in missing[:8]) + (" ..." if len(missing) > 8 else "")
+    return AgentFinding("DEV-UNTESTED", L, f"{len(missing)} public name(s) not mentioned in any test: {names}",
+                        source.path, missing[0].lineno, names, "Add tests for them.")
 
 
 class TestGapAgent(Agent):
@@ -152,17 +188,8 @@ class TestGapAgent(Agent):
         words: Set[str] = set()
         for t in tests:
             words.update(re.findall(r"\w+", t.text))
-        out = []
-        for s in ctx.python_files():
-            if s.is_test or s.tree is None or s.name in ("setup.py", "__main__.py"):
-                continue
-            missing = [n for n in s.tree.body if isinstance(n, _FUNCTIONS + (ast.ClassDef,))
-                       and not n.name.startswith("_") and n.name not in words]
-            if missing:
-                names = ", ".join(n.name for n in missing[:8]) + (" ..." if len(missing) > 8 else "")
-                out.append(AgentFinding("DEV-UNTESTED", L, f"{len(missing)} public name(s) not mentioned in any test: {names}",
-                                        s.path, missing[0].lineno, names, "Add tests for them."))
-        return AgentOutput(out)
+        found = (_untested(s, words) for s in ctx.python_files())
+        return AgentOutput([f for f in found if f])
 
 
 # --------------------------------------------------------------------------- #
@@ -217,23 +244,32 @@ def fix_python(source: SourceFile, allowed) -> Tuple[str, List[str], Set[str]]:
 
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
-            name = dotted(n.func, aliases)
-            if name in ("yaml.load", "yaml.load_all") and allowed("PY-YAML", n.lineno) \
-                    and isinstance(n.func, ast.Attribute):
-                _fix_yaml(n, aliases, ed, record)
-            elif name.startswith("requests.") and allowed("PY-TIMEOUT", n.lineno) and keyword(n, "timeout") is None:
-                _fix_timeout(n, ed, record)
+            _fix_call(n, aliases, allowed, ed, record)
         elif isinstance(n, ast.ExceptHandler) and n.type is None and allowed("DEV-BARE-EXCEPT", n.lineno):
-            # "except: cleanup(); raise" is right to catch everything.
-            if not any(isinstance(x, ast.Raise) for x in ast.walk(n)):
-                start = ed.at(n.lineno, n.col_offset)
-                m = re.match(rb"except\s*:", ed.get(start, start + 40))
-                if m:
-                    ed.replace(start, start + m.end(), "except Exception:")
-                    record("DEV-BARE-EXCEPT", n.lineno, "bare except -> except Exception")
+            _fix_bare_except(n, ed, record)
         elif isinstance(n, _FUNCTIONS) and allowed("DEV-MUTABLE-DEFAULT", n.lineno):
             _fix_defaults(n, source, ed, record)
     return ed.result(), reasons, rules
+
+
+def _fix_call(call: ast.Call, aliases, allowed, ed: _Editor, record) -> None:
+    name = dotted(call.func, aliases)
+    if name in ("yaml.load", "yaml.load_all") and allowed("PY-YAML", call.lineno) \
+            and isinstance(call.func, ast.Attribute):
+        _fix_yaml(call, aliases, ed, record)
+    elif name.startswith("requests.") and allowed("PY-TIMEOUT", call.lineno) and keyword(call, "timeout") is None:
+        _fix_timeout(call, ed, record)
+
+
+def _fix_bare_except(handler: ast.ExceptHandler, ed: _Editor, record) -> None:
+    # "except: cleanup(); raise" is right to catch everything.
+    if any(isinstance(x, ast.Raise) for x in ast.walk(handler)):
+        return
+    start = ed.at(handler.lineno, handler.col_offset)
+    m = re.match(rb"except\s*:", ed.get(start, start + 40))
+    if m:
+        ed.replace(start, start + m.end(), "except Exception:")
+        record("DEV-BARE-EXCEPT", handler.lineno, "bare except -> except Exception")
 
 
 def _fix_yaml(call: ast.Call, aliases, ed: _Editor, record) -> None:
@@ -263,27 +299,39 @@ def _fix_timeout(call: ast.Call, ed: _Editor, record) -> None:
     record("PY-TIMEOUT", call.lineno, "added timeout=30")
 
 
+def _is_docstring(statement: ast.stmt) -> bool:
+    return (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+            and isinstance(statement.value.value, str))
+
+
+def _is_empty_container(default: ast.expr) -> bool:
+    """For one of :func:`mutable_defaults`: ``[]``, ``{}``, ``list()`` and the like."""
+    if isinstance(default, ast.List):
+        return not default.elts
+    if isinstance(default, ast.Dict):
+        return not default.keys
+    return isinstance(default, ast.Call) and not default.args and not default.keywords
+
+
+def _first_line(statement: ast.stmt) -> int:
+    """Where the statement starts, counting its decorators."""
+    decorators = getattr(statement, "decorator_list", None)
+    return min(d.lineno for d in decorators) if decorators else statement.lineno
+
+
 def _fix_defaults(function, source: SourceFile, ed: _Editor, record) -> None:
-    body = function.body
-    has_doc = isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
-        and isinstance(body[0].value.value, str)
-    if has_doc and len(body) == 1:
+    code = function.body[1:] if _is_docstring(function.body[0]) else function.body
+    if not code:
         return
-    first = body[1 if has_doc else 0]
-    line = first.lineno
-    if getattr(first, "decorator_list", None):
-        line = min(d.lineno for d in first.decorator_list)
+    line = _first_line(code[0])
     start = ed.at(line, 0)
-    indent = ed.get(start, ed.at(line, first.col_offset))
+    indent = ed.get(start, ed.at(line, code[0].col_offset))
     if indent.strip():                          # body on the def line
         return
     pad, eol = indent.decode(), "\r\n" if source.lines[0].endswith("\r") else "\n"
     guards = ""
     for arg, default in mutable_defaults(function):
-        empty = (isinstance(default, ast.List) and not default.elts) or (
-            isinstance(default, ast.Dict) and not default.keys) or (
-            isinstance(default, ast.Call) and not default.args and not default.keywords)
-        if not empty or arg.annotation is not None:
+        if not _is_empty_container(default) or arg.annotation is not None:
             continue                            # None would not fit the annotation
         lo, hi = ed.span(default)
         guards += f"{pad}if {arg.arg} is None:{eol}{pad}    {arg.arg} = {ed.get(lo, hi).decode()}{eol}"

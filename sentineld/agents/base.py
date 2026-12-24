@@ -144,6 +144,30 @@ class SourceFile:
         return self.lines[number - 1].strip() if 0 < number <= len(self.lines) else ""
 
 
+def _worth_scanning(folder: Path) -> bool:
+    return (folder.name not in SKIP_DIRS and not folder.name.endswith(".egg-info")
+            and not folder.is_symlink() and not (folder / "pyvenv.cfg").exists())
+
+
+def _decode(rel: str, raw: bytes) -> SourceFile:
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    body = raw[3:] if bom else raw
+    try:
+        return SourceFile(rel, body.decode("utf-8"), editable=not bom)
+    except UnicodeDecodeError:
+        return SourceFile(rel, body.decode("utf-8", "replace"), editable=False)
+
+
+def _load_notes(oversized: List[str], unreadable: int) -> List[str]:
+    notes = []
+    if oversized:
+        shown = ", ".join(oversized[:5]) + (" ..." if len(oversized) > 5 else "")
+        notes.append(f"{len(oversized)} file(s) over {MAX_FILE_BYTES} bytes were not scanned: {shown}")
+    if unreadable:
+        notes.append(f"{unreadable} file(s) could not be read")
+    return notes
+
+
 def load_tree(root: Path) -> Tuple[List[SourceFile], List[str]]:
     """Read every text file under *root*. Symlinks are never followed, so a
     hostile repository cannot point a scan at files outside itself."""
@@ -152,11 +176,7 @@ def load_tree(root: Path) -> Tuple[List[SourceFile], List[str]]:
     unreadable = 0
     for folder, dirs, names in os.walk(root, followlinks=False):
         here = Path(folder)
-        dirs[:] = sorted(
-            d for d in dirs
-            if d not in SKIP_DIRS and not d.endswith(".egg-info")
-            and not (here / d).is_symlink() and not (here / d / "pyvenv.cfg").exists()
-        )
+        dirs[:] = sorted(d for d in dirs if _worth_scanning(here / d))
         for name in sorted(names):
             full = here / name
             rel = full.relative_to(root).as_posix()
@@ -173,19 +193,8 @@ def load_tree(root: Path) -> Tuple[List[SourceFile], List[str]]:
             if len(raw) > MAX_FILE_BYTES:
                 oversized.append(rel)
                 continue
-            bom = raw.startswith(b"\xef\xbb\xbf")
-            body = raw[3:] if bom else raw
-            try:
-                files.append(SourceFile(rel, body.decode("utf-8"), editable=not bom))
-            except UnicodeDecodeError:
-                files.append(SourceFile(rel, body.decode("utf-8", "replace"), editable=False))
-    notes = []
-    if oversized:
-        shown = ", ".join(oversized[:5]) + (" ..." if len(oversized) > 5 else "")
-        notes.append(f"{len(oversized)} file(s) over {MAX_FILE_BYTES} bytes were not scanned: {shown}")
-    if unreadable:
-        notes.append(f"{unreadable} file(s) could not be read")
-    return files, notes
+            files.append(_decode(rel, raw))
+    return files, _load_notes(oversized, unreadable)
 
 
 @dataclass

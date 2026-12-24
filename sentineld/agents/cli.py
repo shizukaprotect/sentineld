@@ -7,8 +7,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import (AGENT_TYPES, AgentContext, ClaudeProvider, DevTeam, Orchestrator, select_agents, unified_diff,
-               write_proposals)
+from . import (AGENT_TYPES, AgentContext, ClaudeProvider, DevTeam, Orchestrator, TeamReport, select_agents,
+               unified_diff, write_proposals)
 from .devteam import describe
 from .infra_security import hash_tree
 from .reporting import printable, render
@@ -43,17 +43,15 @@ def _cmd_snapshot(args) -> int:
     return 0
 
 
-def _cmd_run(args) -> int:
-    agents = select_agents(args.team, args.agents.split(",") if args.agents else None)
-    ctx = AgentContext.for_path(
+def _context(args) -> AgentContext:
+    return AgentContext.for_path(
         args.path, logs=args.log or [], scan_host=args.host_scan, run_tests=args.run_tests,
         test_timeout=args.test_timeout, integrity_db=Path(args.integrity_db) if args.integrity_db else None,
         advisories=Path(args.advisories) if args.advisories else None, allow_ips=args.allow_ip or [])
-    baseline = None
-    if args.baseline:
-        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))["findings"]
-    report = Orchestrator(agents, args.timeout).run(ctx, baseline)
 
+
+def _save_results(args, report: TeamReport, root: Path) -> None:
+    """Write the baseline and the patch, and apply the changes, as asked for."""
     if args.write_baseline:
         counts = Counter(f.fingerprint for f in report.findings)
         _write(args.write_baseline, json.dumps({"version": 1, "findings": counts}, indent=1, sort_keys=True) + "\n")
@@ -62,8 +60,18 @@ def _cmd_run(args) -> int:
         _write(args.patch, unified_diff(report.proposals))
         _say(f"{len(report.proposals)} approved file change(s) written to {args.patch}")
     if args.apply:
-        for path in write_proposals(ctx.root, report.proposals):
+        for path in write_proposals(root, report.proposals):
             _say(f"changed {path}")
+
+
+def _cmd_run(args) -> int:
+    agents = select_agents(args.team, args.agents.split(",") if args.agents else None)
+    ctx = _context(args)
+    baseline = None
+    if args.baseline:
+        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))["findings"]
+    report = Orchestrator(agents, args.timeout).run(ctx, baseline)
+    _save_results(args, report, ctx.root)
 
     blocking = [f for f in report.findings if f.severity >= args.min_severity]
     report.findings = blocking

@@ -6,7 +6,8 @@ import ast
 import math
 import re
 from collections import Counter
-from typing import Dict, Iterator, List, Optional, Set
+from dataclasses import dataclass
+from typing import Callable, Dict, Iterator, List, Optional, Set
 
 from ..signatures import Severity
 from .base import Agent, AgentContext, AgentFinding, AgentOutput, SourceFile
@@ -55,6 +56,49 @@ def redact(secret: str) -> str:
     return f"{secret[:4]}…({len(secret)} chars)"
 
 
+def _is_key_header_only(source: SourceFile, number: int, rest: str) -> bool:
+    """Code that handles keys names the header alone; a real key has a body after it."""
+    following = source.lines[number] if number < len(source.lines) else ""
+    return not (_KEY_BODY.search(rest) or _KEY_BODY.search(following))
+
+
+def _find_tokens(source: SourceFile, number: int, line: str, patterns) -> List[AgentFinding]:
+    """Secrets with a recognisable format of their own."""
+    out: List[AgentFinding] = []
+    for rule, rx, label in patterns:
+        for m in rx.finditer(line):
+            value = m[1] if m.lastindex else m[0]
+            if _PLACEHOLDER.search(value) or (rule == "SEC-URL-PASSWORD" and value.startswith(("{", "$", "%"))):
+                continue
+            if rule == "SEC-PRIVATE-KEY" and _is_key_header_only(source, number, line[m.end():]):
+                continue
+            out.append(AgentFinding(
+                rule, H if rule == "SEC-URL-PASSWORD" else C, f"Hard-coded {label}.",
+                source.path, number, redact(value),
+                "Revoke it, then load the replacement from the environment or a secret "
+                "manager. Deleting the line is not enough: it stays in git history.", "CWE-798"))
+    return out
+
+
+def _find_assigned(source: SourceFile, number: int, line: str, env_file: bool) -> List[AgentFinding]:
+    """Literals assigned to a name such as ``password``."""
+    found = [(m[1], m[3]) for m in _ASSIGNED.finditer(line)] if len(line) <= 5000 else []
+    if env_file and not found:
+        env = _ENV_ASSIGNED.match(line)
+        found = [(env[1], env[2])] if env else []
+    out: List[AgentFinding] = []
+    for name, value in found:
+        # Prose, identifiers and test fixtures score low on entropy.
+        if _PLACEHOLDER.search(value) or _NAME_LIKE.match(value) or " " in value or _entropy(value) < 3.0:
+            continue
+        out.append(AgentFinding(
+            "SEC-HARDCODED", L if source.is_test else H,
+            f"{name!r} is assigned a literal that looks like a real credential.",
+            source.path, number, f"{name} = {redact(value)}",
+            "Load it from the environment or a secret manager, and rotate it.", "CWE-798"))
+    return out
+
+
 def find_secrets(source: SourceFile) -> List[AgentFinding]:
     out: List[AgentFinding] = []
     env_file = source.name.startswith(".env") or source.name.endswith((".env", ".ini", ".properties"))
@@ -63,37 +107,10 @@ def find_secrets(source: SourceFile) -> List[AgentFinding]:
     for number, line in enumerate(source.lines, 1):
         if len(line) > 5000:        # minified bundle; the token patterns stay linear
             line = line[:100_000]
-        hit = False
-        for rule, rx, label in patterns:
-            for m in rx.finditer(line):
-                value = m[1] if m.lastindex else m[0]
-                if _PLACEHOLDER.search(value) or (rule == "SEC-URL-PASSWORD" and value.startswith(("{", "$", "%"))):
-                    continue
-                if rule == "SEC-PRIVATE-KEY":       # code that handles keys names the header alone
-                    following = source.lines[number] if number < len(source.lines) else ""
-                    if not (_KEY_BODY.search(line[m.end():]) or _KEY_BODY.search(following)):
-                        continue
-                hit = True
-                out.append(AgentFinding(
-                    rule, H if rule == "SEC-URL-PASSWORD" else C, f"Hard-coded {label}.",
-                    source.path, number, redact(value),
-                    "Revoke it, then load the replacement from the environment or a secret "
-                    "manager. Deleting the line is not enough: it stays in git history.", "CWE-798"))
-        if hit or not _HINT.search(line):
-            continue
-        found = [(m[1], m[3]) for m in _ASSIGNED.finditer(line)] if len(line) <= 5000 else []
-        if env_file and not found:
-            env = _ENV_ASSIGNED.match(line)
-            found = [(env[1], env[2])] if env else []
-        for name, value in found:
-            # Prose, identifiers and test fixtures score low on entropy.
-            if _PLACEHOLDER.search(value) or _NAME_LIKE.match(value) or " " in value or _entropy(value) < 3.0:
-                continue
-            out.append(AgentFinding(
-                "SEC-HARDCODED", L if source.is_test else H,
-                f"{name!r} is assigned a literal that looks like a real credential.",
-                source.path, number, f"{name} = {redact(value)}",
-                "Load it from the environment or a secret manager, and rotate it.", "CWE-798"))
+        tokens = _find_tokens(source, number, line, patterns)
+        out += tokens
+        if not tokens and _HINT.search(line):
+            out += _find_assigned(source, number, line, env_file)
     return out
 
 
@@ -225,69 +242,182 @@ def _check_random(node: ast.Assign, aliases, add) -> None:
             return
 
 
+@dataclass
+class _CallSite:
+    """One call, with what the checks below need to judge it."""
+
+    node: ast.Call
+    name: str                       # fully qualified, or "" if it is not a plain name
+    aliases: Dict[str, str]
+    built: Dict[str, ast.AST]       # local names holding an assembled string
+    add: Callable[..., None]
+
+    @property
+    def method(self) -> str:
+        return self.node.func.attr if isinstance(self.node.func, ast.Attribute) else ""
+
+    @property
+    def first(self) -> Optional[ast.expr]:
+        return self.node.args[0] if self.node.args else None
+
+    @property
+    def literal(self) -> bool:
+        return isinstance(self.first, ast.Constant)
+
+    def keyword(self, name: str) -> Optional[ast.expr]:
+        return keyword(self.node, name)
+
+    def report(self, rule: str, sev: Severity, message: str, fix: str, cwe: str) -> None:
+        self.add(self.node, rule, sev, message, fix, cwe)
+
+
+# Checks of the first kind return True when they have settled what the call is,
+# reported or not, so that a call gets at most one finding from them.
+
+def _check_eval(c: _CallSite) -> bool:
+    if c.first is None or c.literal:
+        return False
+    c.report("PY-EVAL", H, f"{c.name}() on a value that is not a literal runs arbitrary code.",
+             "Parse the input instead (ast.literal_eval, json) or dispatch through a dict.", "CWE-95")
+    return True
+
+
+def _check_shell_function(c: _CallSite) -> bool:
+    if not c.literal:
+        c.report("PY-SHELL", H, f"{c.name}() passes a computed string to a shell.",
+                 "Use subprocess.run([...]) with an argument list.", "CWE-78")
+    return True
+
+
+def _check_subprocess(c: _CallSite) -> bool:
+    if not _is(c.keyword("shell"), True):
+        return False
+    c.report("PY-SHELL", L if c.literal else H,
+             "subprocess with shell=True" + ("." if c.literal else " and a computed command."),
+             "Pass an argument list and drop shell=True.", "CWE-78")
+    return True
+
+
+def _check_deserialize(c: _CallSite) -> bool:
+    c.report("PY-DESERIALIZE", M, f"{c.name}() executes code embedded in untrusted data.",
+             "Use JSON, or authenticate the data before loading it.", "CWE-502")
+    return True
+
+
+def _check_yaml(c: _CallSite) -> bool:
+    loader = c.keyword("Loader") or (c.node.args[1] if len(c.node.args) > 1 else None)
+    if (dotted(loader, c.aliases) if loader else "").rsplit(".", 1)[-1] not in _SAFE_YAML:
+        c.report("PY-YAML", H, "yaml.load() without a safe loader can construct arbitrary objects.",
+                 "Use yaml.safe_load().", "CWE-502")
+    return True
+
+
+def _check_tls(c: _CallSite) -> bool:
+    if c.name != "ssl._create_unverified_context" and not _is(c.keyword("verify"), False):
+        return False
+    if c.name != "jwt.decode":      # there verify is about the signature, see _check_jwt
+        c.report("PY-TLS", H, "TLS certificate verification is turned off.",
+                 "Remove verify=False; pass a CA bundle for private certificates.", "CWE-295")
+    return True
+
+
+def _check_weak_hash(c: _CallSite) -> bool:
+    if _is(c.keyword("usedforsecurity"), False):
+        return False
+    c.report("PY-WEAKHASH", L, f"{c.name}() is broken for security use.",
+             "Use sha256, or pass usedforsecurity=False if this is a checksum. For passwords use "
+             "hashlib.scrypt or argon2.", "CWE-327")
+    return True
+
+
+def _check_mktemp(c: _CallSite) -> bool:
+    c.report("PY-MKTEMP", M, "tempfile.mktemp() is open to a race.", "Use mkstemp() or NamedTemporaryFile().",
+             "CWE-377")
+    return True
+
+
+def _check_autoescape(c: _CallSite) -> bool:
+    autoescape = c.keyword("autoescape")
+    if autoescape is not None and not _is(autoescape, False):
+        return False
+    c.report("PY-AUTOESCAPE", M, "Jinja2 environment without autoescaping.",
+             "Pass autoescape=select_autoescape().", "CWE-79")
+    return True
+
+
+# Checks of the second kind are independent: each may add a finding of its own.
+
+def _check_timeout(c: _CallSite) -> None:
+    # **kwargs may hold a timeout.
+    if c.name in _REQUESTS and c.keyword("timeout") is None and all(k.arg for k in c.node.keywords):
+        c.report("PY-TIMEOUT", L, f"{c.name}() without a timeout can hang forever.", "Pass timeout=...", "CWE-400")
+
+
+def _check_jwt(c: _CallSite) -> None:
+    if c.name != "jwt.decode":
+        return
+    options = c.keyword("options")
+    off = isinstance(options, ast.Dict) and any(
+        isinstance(k, ast.Constant) and k.value == "verify_signature" and _is(v, False)
+        for k, v in zip(options.keys, options.values))
+    if off or _is(c.keyword("verify"), False):
+        c.report("PY-JWT", H, "JWT accepted without checking its signature.",
+                 "Verify with a key and an explicit algorithms=[...] list.", "CWE-347")
+
+
+def _check_debug(c: _CallSite) -> None:
+    if c.method == "run" and _is(c.keyword("debug"), True):
+        c.report("PY-DEBUG", M, "Server started in debug mode; the debugger allows code execution.",
+                 "Read the debug flag from configuration, off by default.", "CWE-489")
+
+
+def _check_sql(c: _CallSite) -> None:
+    if c.method not in ("execute", "executemany", "executescript", "raw"):
+        return
+    statement: Optional[ast.AST] = c.first
+    if isinstance(statement, ast.Name):
+        statement = c.built.get(statement.id, statement)
+    if statement is not None and _is_dynamic(statement) and _SQL_TEXT.search(_literal_text(statement)):
+        c.report("PY-SQLI", H, "SQL statement assembled from variables.",
+                 "Use placeholders and pass the values separately.", "CWE-89")
+
+
+def _check_tar(c: _CallSite) -> None:
+    if c.method != "extractall" or c.keyword("filter") is not None:
+        return
+    # zipfile has an extractall() too, and that one is safe.
+    if any(v == "tarfile" or v.startswith("tarfile.") for v in c.aliases.values()):
+        c.report("PY-TAR", M, "Archive extracted without a filter; entries can escape the folder.",
+                 "Pass filter='data'.", "CWE-22")
+
+
+_CallCheck = Callable[[_CallSite], bool]
+# By qualified name. These come before the check for verify=False, which any call can have ...
+_BEFORE_TLS: Dict[str, _CallCheck] = {
+    "eval": _check_eval, "exec": _check_eval,
+    **{name: _check_subprocess for name in _SUBPROCESS},
+    # After _SUBPROCESS, to override it: these two always use a shell.
+    "subprocess.getoutput": _check_shell_function, "subprocess.getstatusoutput": _check_shell_function,
+    "os.system": _check_shell_function, "os.popen": _check_shell_function,
+    **{name: _check_deserialize for name in _DESERIALIZE},
+    "yaml.load": _check_yaml, "yaml.load_all": _check_yaml,
+}
+# ... and these after it.
+_AFTER_TLS: Dict[str, _CallCheck] = {
+    "hashlib.md5": _check_weak_hash, "hashlib.sha1": _check_weak_hash,
+    "tempfile.mktemp": _check_mktemp,
+    "jinja2.Environment": _check_autoescape,
+}
+_INDEPENDENT = (_check_timeout, _check_jwt, _check_debug, _check_sql, _check_tar)
+
+
 def _check_call(call: ast.Call, aliases: Dict[str, str], built: Dict[str, ast.AST], add) -> None:
-    name = dotted(call.func, aliases)
-    attr = call.func.attr if isinstance(call.func, ast.Attribute) else ""
-    first = call.args[0] if call.args else None
-    resolved = built.get(first.id, first) if isinstance(first, ast.Name) else first
-    literal = isinstance(first, ast.Constant)
-
-    if name in ("eval", "exec") and first is not None and not literal:
-        add(call, "PY-EVAL", H, f"{name}() on a value that is not a literal runs arbitrary code.",
-            "Parse the input instead (ast.literal_eval, json) or dispatch through a dict.", "CWE-95")
-    elif name in ("os.system", "os.popen", "subprocess.getoutput", "subprocess.getstatusoutput"):
-        if not literal:
-            add(call, "PY-SHELL", H, f"{name}() passes a computed string to a shell.",
-                "Use subprocess.run([...]) with an argument list.", "CWE-78")
-    elif name in _SUBPROCESS and _is(keyword(call, "shell"), True):
-        add(call, "PY-SHELL", L if literal else H,
-            "subprocess with shell=True" + ("." if literal else " and a computed command."),
-            "Pass an argument list and drop shell=True.", "CWE-78")
-    elif name in _DESERIALIZE:
-        add(call, "PY-DESERIALIZE", M, f"{name}() executes code embedded in untrusted data.",
-            "Use JSON, or authenticate the data before loading it.", "CWE-502")
-    elif name in ("yaml.load", "yaml.load_all"):
-        loader = keyword(call, "Loader") or (call.args[1] if len(call.args) > 1 else None)
-        if (dotted(loader, aliases) if loader else "").rsplit(".", 1)[-1] not in _SAFE_YAML:
-            add(call, "PY-YAML", H, "yaml.load() without a safe loader can construct arbitrary objects.",
-                "Use yaml.safe_load().", "CWE-502")
-    elif name in ("ssl._create_unverified_context",) or _is(keyword(call, "verify"), False):
-        if name != "jwt.decode":
-            add(call, "PY-TLS", H, "TLS certificate verification is turned off.",
-                "Remove verify=False; pass a CA bundle for private certificates.", "CWE-295")
-    elif name in ("hashlib.md5", "hashlib.sha1") and not _is(keyword(call, "usedforsecurity"), False):
-        add(call, "PY-WEAKHASH", L, f"{name}() is broken for security use.",
-            "Use sha256, or pass usedforsecurity=False if this is a checksum. For passwords use "
-            "hashlib.scrypt or argon2.", "CWE-327")
-    elif name == "tempfile.mktemp":
-        add(call, "PY-MKTEMP", M, "tempfile.mktemp() is open to a race.", "Use mkstemp() or NamedTemporaryFile().",
-            "CWE-377")
-    elif name == "jinja2.Environment" and (keyword(call, "autoescape") is None or _is(keyword(call, "autoescape"), False)):
-        add(call, "PY-AUTOESCAPE", M, "Jinja2 environment without autoescaping.",
-            "Pass autoescape=select_autoescape().", "CWE-79")
-
-    if name in _REQUESTS and keyword(call, "timeout") is None and all(k.arg for k in call.keywords):
-        add(call, "PY-TIMEOUT", L, f"{name}() without a timeout can hang forever.", "Pass timeout=...", "CWE-400")
-    if name == "jwt.decode":
-        options = keyword(call, "options")
-        off = isinstance(options, ast.Dict) and any(
-            isinstance(k, ast.Constant) and k.value == "verify_signature" and _is(v, False)
-            for k, v in zip(options.keys, options.values))
-        if off or _is(keyword(call, "verify"), False):
-            add(call, "PY-JWT", H, "JWT accepted without checking its signature.",
-                "Verify with a key and an explicit algorithms=[...] list.", "CWE-347")
-    if attr == "run" and _is(keyword(call, "debug"), True):
-        add(call, "PY-DEBUG", M, "Server started in debug mode; the debugger allows code execution.",
-            "Read the debug flag from configuration, off by default.", "CWE-489")
-    if attr in ("execute", "executemany", "executescript", "raw") and resolved is not None \
-            and _is_dynamic(resolved) \
-            and _SQL_TEXT.search(_literal_text(resolved)):
-        add(call, "PY-SQLI", H, "SQL statement assembled from variables.",
-            "Use placeholders and pass the values separately.", "CWE-89")
-    if attr == "extractall" and keyword(call, "filter") is None and (
-            "tarfile" in aliases.values() or any(v.startswith("tarfile.") for v in aliases.values())):
-        add(call, "PY-TAR", M, "Archive extracted without a filter; entries can escape the folder.",
-            "Pass filter='data'.", "CWE-22")
+    site = _CallSite(call, dotted(call.func, aliases), aliases, built, add)
+    for check in (_BEFORE_TLS.get(site.name), _check_tls, _AFTER_TLS.get(site.name)):
+        if check and check(site):
+            break
+    for extra in _INDEPENDENT:
+        extra(site)
 
 
 class PythonSecurityAgent(Agent):

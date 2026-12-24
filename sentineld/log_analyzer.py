@@ -176,20 +176,26 @@ class LogAnalyzer:
         if ev.status == 404:
             st.status_404 += 1
 
-        # 1. automation UA
+        new += self._check_user_agent(ev)
+        new += self._check_payloads(ev, st)
+        new += self._check_burst(ev, st)
+        self.findings += new
+        return new
+
+    def _check_user_agent(self, ev: LogEvent) -> List[Finding]:
         ua_l = (ev.ua or "").lower()
         for needle, sev, desc in _AUTOMATION_UA:
             if needle in ua_l:
-                new.append(self._find(ev, "recon", f"automation_ua:{needle}", sev,
-                                      f"{desc} (UA={ev.ua!r})"))
-                break
-        else:
-            # Servers log an absent header as "-".
-            if ev.ua is not None and (ev.ua in ("", "-") or _BARE_UA.match(ev.ua)):
-                new.append(self._find(ev, "recon", "bare_or_missing_ua", Severity.LOW,
-                                      "Missing or bare 'Mozilla/5.0' UA — common for scripted clients."))
+                return [self._find(ev, "recon", f"automation_ua:{needle}", sev, f"{desc} (UA={ev.ua!r})")]
+        # Servers log an absent header as "-".
+        if ev.ua is not None and (ev.ua in ("", "-") or _BARE_UA.match(ev.ua)):
+            return [self._find(ev, "recon", "bare_or_missing_ua", Severity.LOW,
+                               "Missing or bare 'Mozilla/5.0' UA — common for scripted clients.")]
+        return []
 
-        # 2. payload in path/query, referer or user-agent
+    def _check_payloads(self, ev: LogEvent, st: _IpState) -> List[Finding]:
+        """Attack signatures in path/query, referer or user-agent."""
+        new: List[Finding] = []
         if not ev.method and ev.path not in ("", "-"):
             new.append(self._find(ev, "recon", "malformed_request", Severity.LOW,
                                   "Request line is not valid HTTP — protocol probe or fuzzer."))
@@ -204,21 +210,22 @@ class LogAnalyzer:
                 f.evidence = f.evidence or value[:120]
                 f.tags = f.tags + [f"ip:{ev.ip}"]
                 new.append(f)
-
-        # 3. burst detection
-        if ev.time is not None:
-            st.times.append(ev.time)
-            cutoff = ev.time.timestamp() - self.burst_window
-            while st.times and st.times[0].timestamp() < cutoff:
-                st.times.popleft()
-            if len(st.times) >= self.burst_threshold and ev.ip not in self._emitted_burst:
-                self._emitted_burst.add(ev.ip)
-                new.append(self._find(ev, "recon", "request_burst", Severity.HIGH,
-                                      f"{len(st.times)} requests from {ev.ip} within "
-                                      f"{self.burst_window}s — burst scanning."))
-
-        self.findings += new
         return new
+
+    def _check_burst(self, ev: LogEvent, st: _IpState) -> List[Finding]:
+        """Report each address once, when its requests in the window reach the threshold."""
+        if ev.time is None:
+            return []
+        st.times.append(ev.time)
+        cutoff = ev.time.timestamp() - self.burst_window
+        while st.times and st.times[0].timestamp() < cutoff:
+            st.times.popleft()
+        if len(st.times) < self.burst_threshold or ev.ip in self._emitted_burst:
+            return []
+        self._emitted_burst.add(ev.ip)
+        return [self._find(ev, "recon", "request_burst", Severity.HIGH,
+                           f"{len(st.times)} requests from {ev.ip} within "
+                           f"{self.burst_window}s — burst scanning.")]
 
     # -- reporting --------------------------------------------------------- #
 

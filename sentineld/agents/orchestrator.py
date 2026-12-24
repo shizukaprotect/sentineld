@@ -8,7 +8,7 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from .base import Agent, AgentContext, AgentFinding, AgentOutput, Proposal
 
@@ -82,9 +82,8 @@ class Orchestrator:
 
     def run(self, ctx: AgentContext, baseline: Optional[Dict[str, int]] = None) -> TeamReport:
         report = TeamReport(root=str(ctx.root), notes=list(ctx.load_notes))
-        names = {a.name for a in self.agents}
         pending = {a.name: a for a in self.agents}
-        running: Dict[str, float] = {}
+        running: Dict[str, float] = {}          # agent name -> start time
         done: Dict[str, AgentRun] = {}
         inbox: "queue.Queue" = queue.Queue()
 
@@ -96,25 +95,13 @@ class Orchestrator:
                 inbox.put((agent, None, None, exc))
 
         while pending or running:
-            for name, agent in list(pending.items()):
-                if len(running) >= self.max_workers:
-                    break
-                if all(d in done for d in agent.after if d in names):
-                    del pending[name]
-                    running[name] = time.monotonic()
-                    threading.Thread(target=work, args=(agent,), daemon=True,
-                                     name=f"agent-{name}").start()
+            self._start_ready(pending, running, done, work)
             limits = {n: self._limit(n, ctx) for n in running}
             wait = min(start + limits[n] for n, start in running.items()) - time.monotonic()
             try:
                 agent, reason, output, error = inbox.get(timeout=max(0.0, wait))
             except queue.Empty:
-                now = time.monotonic()
-                for n, start in list(running.items()):
-                    if now - start >= limits[n]:
-                        del running[n]
-                        done[n] = AgentRun(n, self._agent(n).team, "timeout", now - start,
-                                           f"no result within {limits[n]:g}s")
+                self._expire(running, done, limits)
                 continue
             if agent.name not in running:
                 continue                    # late result of an agent that timed out
@@ -131,6 +118,26 @@ class Orchestrator:
         report.runs = [done[a.name] for a in self.agents]
         self._finish(ctx, report, baseline)
         return report
+
+    def _start_ready(self, pending: Dict[str, Agent], running: Dict[str, float], done: Dict[str, AgentRun],
+                     work: Callable[[Agent], None]) -> None:
+        """Start agents whose dependencies are done, as far as there is room."""
+        names = {a.name for a in self.agents}
+        for name, agent in list(pending.items()):
+            if len(running) >= self.max_workers:
+                break
+            if all(d in done for d in agent.after if d in names):
+                del pending[name]
+                running[name] = time.monotonic()
+                threading.Thread(target=work, args=(agent,), daemon=True, name=f"agent-{name}").start()
+
+    def _expire(self, running: Dict[str, float], done: Dict[str, AgentRun], limits: Dict[str, float]) -> None:
+        """Give up on the agents that have used up their time."""
+        now = time.monotonic()
+        for n, start in list(running.items()):
+            if now - start >= limits[n]:
+                del running[n]
+                done[n] = AgentRun(n, self._agent(n).team, "timeout", now - start, f"no result within {limits[n]:g}s")
 
     def _agent(self, name: str) -> Agent:
         return next(a for a in self.agents if a.name == name)

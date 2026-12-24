@@ -3,6 +3,7 @@ plus the two that combine what the others found."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import ipaddress
 import json
@@ -10,7 +11,7 @@ import os
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from ..host_scan import scan_host
 from ..log_analyzer import LogAnalyzer
@@ -58,49 +59,72 @@ def _by_line(source: SourceFile, rules) -> Iterable[AgentFinding]:
                 yield AgentFinding(rule, sev, message, source.path, number, line.strip()[:160], fix, cwe)
 
 
+def _at_line(source: SourceFile, rule, sev, number, message, fix, cwe) -> AgentFinding:
+    return AgentFinding(rule, sev, message, source.path, number, source.line_at(number)[:160], fix, cwe)
+
+
+def _is_unpinned(image: str) -> bool:
+    if not image or image == "scratch" or "$" in image or "@" in image:
+        return False
+    tag = image.rsplit("/", 1)[-1]          # a colon before the slash is a registry port
+    return ":" not in tag or tag.endswith(":latest")
+
+
+def _docker_instruction(source: SourceFile, number: int, line: str) -> Iterable[AgentFinding]:
+    """Problems visible in one instruction, whatever stage it is in."""
+    words = line.split()
+    op = words[0].upper()
+    if op == "ADD" and re.search(r"\bhttps?://", line) and "--checksum" not in line:
+        yield _at_line(source, "CFG-DOCKER-ADD", M, number, "ADD downloads a file without checking it.",
+                       "Use ADD --checksum=sha256:... or verify in RUN.", "CWE-494")
+    elif op in ("ENV", "ARG") and re.search(r"(?i)(?:passw|secret|token|api_?key)\w*[= ]\s*[^\s$=]{4,}", line):
+        finding = _at_line(source, "CFG-DOCKER-SECRET", H, number, "Secret stored in an image layer.",
+                           "Use RUN --mount=type=secret or runtime configuration.", "CWE-538")
+        finding.evidence = f"{op} {re.split('[= ]', words[1])[0]}"      # never the value
+        yield finding
+    if _PIPE_TO_SHELL.search(line):
+        yield _at_line(source, "CFG-PIPE-SHELL", H, number, "Downloads a script and runs it unchecked.",
+                       "Verify a checksum before running.", "CWE-494")
+
+
+def _from_instruction(words: List[str]) -> Tuple[str, str]:
+    """(image, stage name) of ``FROM [--flag] image [AS stage]``; '' for what is missing."""
+    args = [w for w in words[1:] if not w.startswith("--")]
+    named = len(args) >= 3 and args[1].lower() == "as"
+    return args[0] if args else "", args[2] if named else ""
+
+
+def _runs_as_root(user: Optional[str]) -> bool:
+    return user is None or user.split(":")[0] in ("root", "0")
+
+
 def _dockerfile(source: SourceFile) -> Iterable[AgentFinding]:
-    user, stages, last_from = None, set(), 0
-
-    def hit(rule, sev, number, message, fix, cwe):
-        return AgentFinding(rule, sev, message, source.path, number, source.line_at(number)[:160], fix, cwe)
-
+    user: Optional[str] = None      # set by the last USER of the current stage
+    stages: Set[str] = set()
+    last_from = 0
     for number, line in enumerate(source.lines, 1):
         words = line.split()
         if not words or words[0].startswith("#"):
             continue
         op = words[0].upper()
         if op == "FROM":
-            args = [w for w in words[1:] if not w.startswith("--")]
-            image = args[0] if args else ""
+            image, stage = _from_instruction(words)
             user, last_from = None, number
-            tag = image.rsplit("/", 1)[-1]
-            if image and image not in stages and image != "scratch" and "$" not in image and "@" not in image \
-                    and (":" not in tag or tag.endswith(":latest")):
-                yield hit("CFG-DOCKER-TAG", L, number, f"Base image {image!r} is not pinned.",
-                          "Pin a version, ideally a digest.", "CWE-1357")
-            if len(args) >= 3 and args[1].lower() == "as":
-                stages.add(args[2])
+            if image not in stages and _is_unpinned(image):
+                yield _at_line(source, "CFG-DOCKER-TAG", L, number, f"Base image {image!r} is not pinned.",
+                               "Pin a version, ideally a digest.", "CWE-1357")
+            if stage:
+                stages.add(stage)
         elif op == "USER" and len(words) > 1:
             user = words[1]
-        elif op == "ADD" and re.search(r"\bhttps?://", line) and "--checksum" not in line:
-            yield hit("CFG-DOCKER-ADD", M, number, "ADD downloads a file without checking it.",
-                      "Use ADD --checksum=sha256:... or verify in RUN.", "CWE-494")
-        elif op in ("ENV", "ARG") and re.search(r"(?i)(?:passw|secret|token|api_?key)\w*[= ]\s*[^\s$=]{4,}", line):
-            finding = hit("CFG-DOCKER-SECRET", H, number, "Secret stored in an image layer.",
-                          "Use RUN --mount=type=secret or runtime configuration.", "CWE-538")
-            finding.evidence = f"{op} {re.split('[= ]', words[1])[0]}"      # never the value
-            yield finding
-        if _PIPE_TO_SHELL.search(line):
-            yield hit("CFG-PIPE-SHELL", H, number, "Downloads a script and runs it unchecked.",
-                      "Verify a checksum before running.", "CWE-494")
-    if last_from and (user is None or user.split(":")[0] in ("root", "0")):
-        yield hit("CFG-DOCKER-ROOT", M, last_from, "The final image runs as root.", "Add a non-root USER.", "CWE-250")
+        yield from _docker_instruction(source, number, line)
+    if last_from and _runs_as_root(user):
+        yield _at_line(source, "CFG-DOCKER-ROOT", M, last_from, "The final image runs as root.",
+                       "Add a non-root USER.", "CWE-250")
 
 
 def _workflow(source: SourceFile) -> Iterable[AgentFinding]:
-    def hit(rule, sev, number, message, fix, cwe):
-        return AgentFinding(rule, sev, message, source.path, number, source.line_at(number)[:160], fix, cwe)
-
+    hit = functools.partial(_at_line, source)
     risky_trigger = re.search(r"(?m)^[^#\n]*\bpull_request_target\b", source.text)
     run_indent: Optional[int] = None
     for number, line in enumerate(source.lines, 1):
@@ -221,75 +245,101 @@ def _load_advisories(path: Path) -> List[Dict[str, Any]]:
     return out
 
 
+# (ecosystem, name, exact version or '', file, line)
+Dependency = Tuple[str, str, str, SourceFile, int]
+
+
+def _requirements(s: SourceFile, out: List[AgentFinding]) -> List[Dependency]:
+    deps: List[Dependency] = []
+    for number, line in enumerate(s.lines, 1):
+        text = line.strip()
+        if re.search(r"--trusted-host|(?:--index-url|--extra-index-url|-i)[ =]http://", text):
+            out.append(AgentFinding("DEP-INDEX", H, "Packages fetched without TLS protection.", s.path,
+                                    number, text[:160], "Use an https index.", "CWE-494"))
+        if text.startswith(("git+", "-e git+")) and not re.search(r"@[0-9a-f]{40}\b", text):
+            out.append(AgentFinding("DEP-GIT", M, "Git dependency not pinned to a commit.", s.path,
+                                    number, text[:160], "Append @<full commit sha>.", "CWE-1357"))
+        m = _REQ.match(text)
+        if not m or "://" in text:
+            continue
+        exact = re.match(r"===?\s*([^\s,*]+)\s*(?:$|--hash|\\)", m[2])
+        deps.append(("PyPI", m[1], exact[1] if exact else "", s, number))
+        if not exact and s.name.endswith(".txt"):
+            out.append(AgentFinding("DEP-UNPINNED", L, f"{m[1]} is not pinned to an exact version.",
+                                    s.path, number, text[:160], "Pin with == and ideally --hash.",
+                                    "CWE-1357"))
+    return deps
+
+
+def _package_json(root: Path, s: SourceFile, out: List[AgentFinding]) -> List[Dependency]:
+    try:
+        data = json.loads(s.text)
+        groups = [data.get(k) or {} for k in ("dependencies", "devDependencies", "optionalDependencies")]
+        pairs = [(n, str(v)) for g in groups for n, v in g.items()]
+    except (ValueError, AttributeError):
+        out.append(AgentFinding("DEP-MANIFEST", L, "package.json could not be parsed.", s.path))
+        return []
+    deps: List[Dependency] = []
+    for n, v in pairs:
+        number = next((i for i, x in enumerate(s.lines, 1) if f'"{n}"' in x), 0)
+        deps.append(("npm", n, v if re.fullmatch(r"\d+\.\d+\.\d+\S*", v) else "", s, number))
+    folder = s.path[: -len("package.json")]
+    locks = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "npm-shrinkwrap.json", "bun.lock", "bun.lockb")
+    if pairs and not any((root / folder / x).exists() for x in locks):
+        out.append(AgentFinding("DEP-NO-LOCK", L, "No lock file next to package.json.", s.path, 0, "",
+                                "Commit the lock file.", "CWE-1357"))
+    return deps
+
+
+def _lookalikes(deps: List[Dependency]) -> Iterable[AgentFinding]:
+    for eco, name, _, s, number in deps:
+        n = _normal(name, eco)
+        if n in _POPULAR[eco] or len(n) <= 4:
+            continue
+        twin = next((p for p in sorted(_POPULAR[eco]) if _one_edit(n, p)), None)
+        if twin:
+            yield AgentFinding("DEP-LOOKALIKE", H, f"{name!r} is one character away from {twin!r}.",
+                               s.path, number, name, "Confirm the name is intended.", "CWE-1357")
+
+
+def _known_advisories(deps: List[Dependency], advisories: Path) -> Iterable[AgentFinding]:
+    index = defaultdict(list)
+    for adv in _load_advisories(advisories):
+        for a in adv.get("affected", []):
+            pkg = a.get("package", {})
+            eco = pkg.get("ecosystem", "")
+            index[(eco, _normal(pkg.get("name", ""), eco))].append((adv, a))
+    for eco, name, version, s, number in deps:
+        for adv, a in index.get((eco, _normal(name, eco)), []) if version else []:
+            if not adv.get("withdrawn") and _affected(version, a):
+                yield AgentFinding(
+                    "DEP-ADVISORY", H, f"{name} {version}: {adv.get('id', '?')} {adv.get('summary', '')}".strip(),
+                    s.path, number, f"{name}=={version}", "Upgrade to a fixed version.", "CWE-1395")
+
+
 class DependencyAgent(Agent):
     name = "dependencies"
     team = "security"
     description = "Unpinned or look-alike packages, unsafe indexes, known advisories (offline OSV files)"
 
     @staticmethod
-    def _collect(ctx: AgentContext, out: List[AgentFinding]) -> List[Tuple[str, str, str, SourceFile, int]]:
-        """(ecosystem, name, exact version or '', file, line) for each dependency."""
-        deps = []
+    def _collect(ctx: AgentContext, out: List[AgentFinding]) -> List[Dependency]:
+        """Every dependency; problems with how they are declared go to *out*."""
+        deps: List[Dependency] = []
         for s in ctx.files:
             if re.fullmatch(r"(?:requirements|constraints)[\w.-]*\.(?:txt|in)", s.name):
-                for number, line in enumerate(s.lines, 1):
-                    text = line.strip()
-                    if re.search(r"--trusted-host|(?:--index-url|--extra-index-url|-i)[ =]http://", text):
-                        out.append(AgentFinding("DEP-INDEX", H, "Packages fetched without TLS protection.", s.path,
-                                                number, text[:160], "Use an https index.", "CWE-494"))
-                    if text.startswith(("git+", "-e git+")) and not re.search(r"@[0-9a-f]{40}\b", text):
-                        out.append(AgentFinding("DEP-GIT", M, "Git dependency not pinned to a commit.", s.path,
-                                                number, text[:160], "Append @<full commit sha>.", "CWE-1357"))
-                    m = _REQ.match(text)
-                    if not m or "://" in text:
-                        continue
-                    exact = re.match(r"===?\s*([^\s,*]+)\s*(?:$|--hash|\\)", m[2])
-                    deps.append(("PyPI", m[1], exact[1] if exact else "", s, number))
-                    if not exact and s.name.endswith(".txt"):
-                        out.append(AgentFinding("DEP-UNPINNED", L, f"{m[1]} is not pinned to an exact version.",
-                                                s.path, number, text[:160], "Pin with == and ideally --hash.",
-                                                "CWE-1357"))
+                deps += _requirements(s, out)
             elif s.name == "package.json":
-                try:
-                    data = json.loads(s.text)
-                    groups = [data.get(k) or {} for k in ("dependencies", "devDependencies", "optionalDependencies")]
-                    pairs = [(n, str(v)) for g in groups for n, v in g.items()]
-                except (ValueError, AttributeError):
-                    out.append(AgentFinding("DEP-MANIFEST", L, "package.json could not be parsed.", s.path))
-                    continue
-                for n, v in pairs:
-                    number = next((i for i, x in enumerate(s.lines, 1) if f'"{n}"' in x), 0)
-                    deps.append(("npm", n, v if re.fullmatch(r"\d+\.\d+\.\d+\S*", v) else "", s, number))
-                folder = s.path[: -len("package.json")]
-                locks = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "npm-shrinkwrap.json", "bun.lock", "bun.lockb")
-                if pairs and not any((ctx.root / folder / x).exists() for x in locks):
-                    out.append(AgentFinding("DEP-NO-LOCK", L, "No lock file next to package.json.", s.path, 0, "",
-                                            "Commit the lock file.", "CWE-1357"))
+                deps += _package_json(ctx.root, s, out)
         return deps
 
     def run(self, ctx: AgentContext) -> AgentOutput:
         out: List[AgentFinding] = []
         deps = self._collect(ctx, out)
-        for eco, name, _, s, number in deps:
-            n = _normal(name, eco)
-            twin = next((p for p in sorted(_POPULAR[eco]) if n not in _POPULAR[eco] and len(n) > 4 and _one_edit(n, p)), None)
-            if twin:
-                out.append(AgentFinding("DEP-LOOKALIKE", H, f"{name!r} is one character away from {twin!r}.",
-                                        s.path, number, name, "Confirm the name is intended.", "CWE-1357"))
+        out += _lookalikes(deps)
         notes = []
         if ctx.advisories:
-            index = defaultdict(list)
-            for adv in _load_advisories(ctx.advisories):
-                for a in adv.get("affected", []):
-                    pkg = a.get("package", {})
-                    eco = pkg.get("ecosystem", "")
-                    index[(eco, _normal(pkg.get("name", ""), eco))].append((adv, a))
-            for eco, name, version, s, number in deps:
-                for adv, a in index.get((eco, _normal(name, eco)), []) if version else []:
-                    if not adv.get("withdrawn") and _affected(version, a):
-                        out.append(AgentFinding(
-                            "DEP-ADVISORY", H, f"{name} {version}: {adv.get('id', '?')} {adv.get('summary', '')}".strip(),
-                            s.path, number, f"{name}=={version}", "Upgrade to a fixed version.", "CWE-1395"))
+            out += _known_advisories(deps, ctx.advisories)
             unpinned = sum(1 for d in deps if not d[2])
             if unpinned:
                 notes.append(f"{unpinned} dependency(ies) without an exact version were not checked against advisories")
