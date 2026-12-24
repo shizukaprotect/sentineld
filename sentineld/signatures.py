@@ -8,20 +8,29 @@ which technique was used.
 
 Detection pipeline for each input value:
 
-  1. Normalise   : iteratively URL-decode, collapse obfuscating comments and
-                   whitespace, and lower-case, so an obfuscated payload is
+  1. Normalise   : iteratively URL-decode (including overlong UTF-8), resolve
+                   HTML entities and \\u/\\x escapes, collapse obfuscating comments
+                   and whitespace, and lower-case, so an obfuscated payload is
                    compared on the same footing as a plain one.
   2. Evasion     : flag the obfuscation itself (double-encoding, versioned
                    SQL comments, null bytes, mixed-case keywords, ...), because
-                   benign traffic almost never needs it.
-  3. Attack class: match normalised text against SQLi / XSS / command-injection
-                   / path-traversal / SSTI signatures.
+                   benign traffic rarely needs it. Tricks that legitimate
+                   traffic does use (nested encoding in redirect URLs, comments
+                   in code) are LOW unless they were hiding an attack.
+  3. Attack class: match normalised text against SQLi / NoSQL / LDAP / XSS /
+                   command-injection / path-traversal / SSTI / JNDI / XXE / SSRF
+                   / CRLF signatures.
+
+A technique may be listed more than once, strongest form first: the shape an
+attack needs scores high, a mention that also occurs in ordinary text scores low.
+``benchmarks/`` measures the effect of any change made here.
 
 Each hit is returned as a :class:`Finding`.
 """
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -47,7 +56,7 @@ class Severity(IntEnum):
 class Finding:
     """A single detection result."""
 
-    category: str          # "evasion", "sqli", "xss", "cmdi", "traversal", "ssti"
+    category: str          # "evasion", or an attack class from _CLASSES, e.g. "sqli"
     technique: str         # short machine-ish label, e.g. "versioned_sql_comment"
     severity: Severity
     description: str
@@ -121,16 +130,40 @@ def _count_encoding_layers(raw: str) -> int:
     return layers
 
 
+# Bytes that only a broken decoder turns into ASCII: overlong UTF-8 (%c0%ae = "."),
+# its malformed relatives (%c0%2e, %c1%1c), and IIS-style %uXXXX.
+_OVERLONG = re.compile(r"%(?:c([01])%([0-9a-f]{2})|(?:e0%8|f0%80%8|f8%80%80%8)([01])%([89ab][0-9a-f])"
+                       r"|u([0-9a-f]{4}))", re.IGNORECASE)
+_BACKSLASH_ESCAPE = re.compile(r"\\(?:u([0-9a-f]{4})|x([0-9a-f]{2}))", re.IGNORECASE)
+# Look-alikes that NFKC leaves alone. U+560A/U+560D truncate to LF/CR.
+_LOOKALIKES = str.maketrans({"\u2215": "/", "\u2044": "/", "\u2216": "\\", "\uefc8": "/", "\uf025": "/", "\u560a": "\n", "\u560d": "\r"})
+
+
+def _overlong_char(m) -> str:
+    if m[5]:
+        return chr(int(m[5], 16))
+    if m[0].lower() == "%c1%af":     # some decoders keep only the low bits
+        return "/"
+    lead, last = (m[1], m[2]) if m[1] else (m[3], m[4])
+    return chr(int(lead) << 6 | int(last, 16) & 0x3F)
+
+
 def _decode_and_fold(raw: str) -> str:
-    """Fully URL-decode then apply Unicode compatibility folding + lower-case.
+    """Fully URL-decode, resolve HTML entities and backslash escapes, then apply
+    Unicode compatibility folding + lower-case.
     (Full-width 'ＳＥＬＥＣＴ' -> 'select', double-encoding peeled off.)"""
     cur = raw
     for _ in range(_MAX_DECODE_ROUNDS):
-        dec = unquote_plus(cur)
+        dec = unquote_plus(_OVERLONG.sub(_overlong_char, cur))
         if dec == cur:
             break
         cur = dec
-    cur = unicodedata.normalize("NFKC", cur)
+    if "&" in cur:
+        cur = html.unescape(cur)
+    if "\\" in cur:
+        cur = _BACKSLASH_ESCAPE.sub(lambda m: chr(int(m[1] or m[2], 16)), cur)
+    if not cur.isascii():
+        cur = unicodedata.normalize("NFKC", cur.translate(_LOOKALIKES))
     return cur.lower()
 
 
@@ -147,9 +180,9 @@ def normalize(raw: str) -> str:
     return cur
 
 
-def _norm_forms(raw: str):
+def _norm_forms(folded: str):
     """
-    Return the normalised forms a signature should be matched against:
+    Given a decoded and folded value, return the normalised forms a signature should be matched against:
 
       - spaced  : versioned comments -> ' keyword ', plain comments -> '' then
                   whitespace collapsed (the main form).
@@ -159,7 +192,6 @@ def _norm_forms(raw: str):
 
     Matching against both avoids a single trick defeating detection.
     """
-    folded = _decode_and_fold(raw)
     # spaced: comments become a space -> separates two complete keywords
     #         (UNION/**/SELECT -> "union select").
     spaced = _ANY_WS.sub(" ", _replace_comments(folded, " ", " "))
@@ -197,28 +229,47 @@ def _has_mixed_case_keyword(raw: str) -> bool:
     return False
 
 
-def _scan_evasion(raw: str, where: str) -> List[Finding]:
+# A comment wedged between two word characters: un/**/ion, 1/*x*/or
+# Never valid UTF-8, nor a character of the common legacy East Asian encodings.
+_BAD_UTF8 = re.compile(r"%(?:25)*(?:c[01]%(?:25)*(?:1c|2[ef]|5[ce]|a[ef]|[89g-z]\w)|e0%(?:25)*80%|f0%(?:25)*80%|f8%(?:25)*80%)",
+                       re.IGNORECASE)
+_SPLITTING_COMMENT = re.compile(r"\w/\*[^*]{0,40}\*/\w")
+
+
+def _scan_evasion(raw: str, where: str, hides_attack: bool) -> List[Finding]:
+    """``hides_attack``: an attack signature matched once the value was decoded."""
     out: List[Finding] = []
 
     layers = _count_encoding_layers(raw)
     if layers >= 2:
         out.append(Finding(
-            "evasion", "multi_layer_url_encoding", Severity.HIGH,
-            f"Value is URL-encoded {layers} times — a classic WAF-bypass trick.",
+            # A URL inside a URL parameter is legitimately encoded once per level.
+            "evasion", "multi_layer_url_encoding", Severity.HIGH if hides_attack else Severity.LOW,
+            f"Value is URL-encoded {layers} times — a WAF-bypass trick, or a nested URL.",
             where, raw[:120], tags=["waf-bypass"],
         ))
 
-    if re.search(r"/\*!\d*", raw):
+    if "/*!" in raw:
         out.append(Finding(
-            "evasion", "versioned_sql_comment", Severity.HIGH,
+            # Minified scripts and styles keep their licence in /*! ... */ too.
+            "evasion", "versioned_sql_comment",
+            Severity.HIGH if hides_attack or re.search(r"/\*!\d{5}", raw) else Severity.LOW,
             "MySQL versioned comment /*!...*/ used to smuggle keywords past filters.",
             where, raw[:120], tags=["waf-bypass", "sqli"],
         ))
     elif 0 <= raw.find("/*") <= raw.rfind("*/") - 2:
         out.append(Finding(
-            "evasion", "inline_sql_comment", Severity.MEDIUM,
+            "evasion", "inline_sql_comment",
+            Severity.MEDIUM if hides_attack or _SPLITTING_COMMENT.search(raw) else Severity.LOW,
             "Inline /* */ comment used to break up keywords.",
             where, raw[:120], tags=["waf-bypass", "sqli"],
+        ))
+
+    if _BAD_UTF8.search(raw):
+        out.append(Finding(
+            "evasion", "overlong_utf8", Severity.MEDIUM,
+            "Overlong or malformed UTF-8 bytes used to disguise '.', '/' or '\\'.",
+            where, raw[:120], tags=["waf-bypass"],
         ))
 
     if "%00" in raw.lower() or "\x00" in raw:
@@ -275,80 +326,283 @@ class _Seq:
 
 
 # (technique, matcher with .search(), severity, description)
+#
+# Keep every pattern linear: no unbounded quantifier may be followed by one that
+# can match the same characters, and gaps are either bounded or cannot cross the
+# character that starts the pattern. tests/test_regressions.py feeds each hostile units.
+
+# A value ends at the end of the text or at the next query parameter.
+_END = r"\s*(?:$|&[\w.\[\]-]{1,40}=)"
+_NUM = r"[\s('\"!~+-]*\d+['\")\s]*"
+_QUOTED = r"""(?:'[^']{0,40}'|"[^"]{0,40}")"""
+
 _SQLI = [
     ("boolean_tautology",
-     re.compile(r"(?:'|\")?\s*or\s+['\"]?\d+['\"]?\s*=\s*['\"]?\d+"), Severity.HIGH,
+     re.compile(r"(?<![a-z0-9_])(?:x?or|and|having)" + _NUM + r"(?:!?=|[<>]|r?like\b)[=>]?[\s('\"]*\d"
+                r"|(?:\|\||&&)" + _NUM + r"=(?!=)[\s('\"]*\d"
+                r"|(?<![a-z0-9_])(?:x?or|and|having)[\s(]*" + _QUOTED + r"[\s)]*(?:!?=(?!=)|[<>]=?|r?like\b)[\s(]*['\"]"
+                r"|(?:\|\||&&)[\s(]*" + _QUOTED + r"[\s)]*=(?!=)[\s(]*['\"]"
+                r"|(?<![a-z0-9_])or\s+(?P<name>\w{1,30})\s?=\s?(?P=name)\s?(?:--|\#|$)"
+                r"|['\"][\s)]*(?:or|and|\|\||&&)[\s(]*(?:''|\"\")\s*[=&^*|+-]"
+                r"|['\"][\s)]*(?:x?or|\|\|)[\s(]+(?:true|not false|\d+)[\s)]*(?:--|\#|/\*|;|$)"
+                r"|(?<![a-z0-9_])or\s+true\s*(?:--|\#|/\*)"
+                r"|(?<![a-z0-9_])(?:or|and)\s+(?:not\s+)?exists\s*\(\s*select\b"),
+     Severity.HIGH,
      "Boolean tautology (OR 1=1) — authentication/logic bypass."),
     ("union_select",
-     re.compile(r"union\s+(?:all\s+)?select\b"), Severity.HIGH,
+     re.compile(r"\bunion[\s(]+(?:(?:all|distinct)[\s(]+select\b"
+                r"|select\b\s*(?:$|[^\sa-z]|(?:null|all|distinct|char|concat|version|user|database)\b"
+                r"|[\w.`]{1,60}\s*(?:[,(]|from\b)))"),
+     Severity.HIGH,
      "UNION SELECT — data exfiltration via SQL injection."),
     ("stacked_query",
-     re.compile(r";\s*(?:drop|insert|update|delete|create|alter)\s"), Severity.CRITICAL,
+     re.compile(r";\s*(?:drop\s+(?:table|database|schema|user|view|index|procedure|function|login)\s"
+                r"|insert\s+into\s+\S{1,80}\s*(?:\(|values\b|select\b)|update\s+\S{1,80}\s+set\s"
+                r"|delete\s+from\s+\S{1,80}\s*(?:where\b|;|--|\#|$)"
+                r"|create\s+(?:table|user|function|database|login|procedure|or\s+replace)\s"
+                r"|alter\s+(?:table|user|login|database)\s|truncate\s+table\s"
+                r"|exec(?:ute)?[\s(]+(?:master\b|xp_|sp_|immediate\b|@|')|shutdown\s*(?:--|;|$)|declare\s+@)"
+                r"|^[^'\"]{0,300}['\"]\s*(?:insert\s+into|drop\s+table|create\s+user|delete\s+from|exec\s+\w)\s"),
+     Severity.CRITICAL,
      "Stacked query attempting a destructive SQL statement."),
+    ("subquery",
+     re.compile(r"\(\s*select\s*(?:[\d'\"(*@]|case\b|[\w.`]{1,60}\s*[(,]|[\w.,`\s]{1,80}\sfrom\s)"
+                r"|;\s*select\s*(?:[\d'\"(]|(?:case|pg_sleep|sleep)\b)"),
+     Severity.HIGH,
+     "Nested SELECT inside a value (blind or error-based SQLi)."),
+    ("sql_functions",
+     re.compile(r"(?<![.\w])sleep\s*\(\s*(?:['\"]?[\d.]+\s*['\"]?\s*[-)*,/+]|\(|if\b|select\b)"
+                r"|\bbenchmark\s*\(\s*\d+\s*,"
+                r"|\b(?:pg_sleep|load_file|extractvalue|updatexml|randomblob|gtid_subset|xp_\w{1,40})\s*\("
+                r"|\bwaitfor\s+(?:delay|time)\b|\b(?:dbms|utl|ctxsys)_?\w{0,30}\.\w{1,40}\s*\("
+                r"|\b(?:master\.\.|\bexec\s+)xp_\w"
+                r"|\b(?:ascii|ord|hex|unhex|length|mid|substr|substring|elt|make_set)\s*\(\s*(?:\(\s*)?(?:select|substr|mid|0x)"),
+     Severity.HIGH,
+     "Time-based / out-of-band SQL function (blind SQLi probe)."),
+    ("sql_functions",
+     re.compile(r"\bcha?r\s*\(\s*(?:0x)?[0-9a-f]{1,4}\s*\)\s*(?:\+|\|\||,\s*ch)|\bconvert\s*\(\s*int\s*,"
+                r"|\bcast\s*\([^()]{1,60}\bas\s+(?:int|numeric|signed)\b|\bprocedure\s+analyse\b|@@(?:version|hostname|servername|datadir)"
+                r"|\bselect\s+(?:version|current_\w{1,20}|session_user|user|database)\s*[(;]"),
+     Severity.MEDIUM,
+     "SQL expression used to fingerprint or read a database."),
+    ("schema_enumeration",
+     re.compile(r"\binformation_schema\b|\bsqlite_master\b|\bsys(?:objects|columns|databases)\b|\bpg_catalog\b"
+                r"|\b(?:all|user)_(?:tables|tab_columns)\b|\bmysql\.user\b|\brdb\$|\bsysibm\b"),
+     Severity.MEDIUM,
+     "Reference to a database system catalogue."),
+    ("file_write",
+     re.compile(r"\binto\s+(?:out|dump)file\b|\bload\s+data\s+(?:local\s+)?infile\b"), Severity.HIGH,
+     "SQL statement reading or writing server files."),
+    ("order_by_probe",
+     re.compile(r"(?:^|['\")\d=])\s*(?:order|group)\s+by\s+(?:\d+\s*(?:,\s*\d+\s*){0,30}(?:--|\#|/\*|;|$|&\w)|[\w,`\s]{1,60}\shaving\s)"),
+     Severity.MEDIUM,
+     "ORDER BY / GROUP BY probe used to count columns."),
+    # The first quote in the value closes the string and a comment ends the query.
+    ("quote_comment",
+     re.compile(r"^[^'\"]{0,300}['\"][\s)]*(?:--[\s+-]*|\#|/\*|;\s*(?:--|\#))" + _END), Severity.MEDIUM,
+     "Quote followed by a comment terminator (admin'--)."),
     ("sql_comment_terminator",
      re.compile(r"(?:--\s|#)$|(?:--\s)"), Severity.LOW,
      "SQL comment terminator used to cut off the rest of a query."),
-    ("sql_functions",
-     re.compile(r"\b(?:sleep|benchmark|pg_sleep|load_file|extractvalue|updatexml)\s*\("
-                r"|\bwaitfor\s+delay\b"),
-     Severity.HIGH,
-     "Time-based / out-of-band SQL function (blind SQLi probe)."),
 ]
 
+_NOSQL = [
+    ("operator_injection",
+     re.compile(r"\[\s*\$(?:ne|eq|gte?|lte?|n?in|regex|where|exists|x?or|nor|and|not|expr|type|mod|elemmatch)\s*\]"
+                r"|(?:^|[{,\[=(\s])\s?['\"]?\$(?:ne|gte?|lte?|regex|where)['\"]?\s*:"),
+     Severity.HIGH, "MongoDB query operator in user input (authentication bypass)."),
+    ("operator_injection",
+     re.compile(r"(?:^|[{,\[=(\s])\s?['\"]?\$(?:n?in|eq|exists|or|nor|and|not|expr|function|accumulator)['\"]?\s*:"),
+     Severity.MEDIUM, "MongoDB query operator in user input."),
+    ("js_injection",
+     re.compile(r"^[^'\"]{0,300}['\"]\s*\)?\s*(?:;\s*return\b|(?:\|\||&&)\s*(?:" + _QUOTED + r"|[\d.]+|this\.\w{1,40})\s*={2,3})"),
+     Severity.HIGH, "JavaScript expression breaking out of a $where clause."),
+]
+
+_LDAP = [
+    ("filter_injection",
+     re.compile(r"\*\s?\)\s?\(\s?(?:[|&!]|[\w.-]{1,40}\s?[~<>]?=)|\)\s?\(\s?(?:[|&!]\s?\(|&\s?\)|\|\s?\(|[\w.-]{1,40}=\*)"
+                r"|\(\s?[|&]\s?\([\w.-]{1,40}[~<>]?=(?!=)|\)\s?\(\s?\(?\s?[|&]\s?[\w.-]{1,40}="),
+     Severity.HIGH, "LDAP filter syntax closing one clause and opening another."),
+]
+
+# Events that fire without a tag in the value; inside a tag any on...= counts.
+_EVENTS = (r"on(?:error|load\w{0,8}|unload|(?:dbl|aux)?click|mouse\w{2,6}|pointer\w{2,18}|focus(?:in|out)?|blur|key\w{2,5}"
+           r"|input|change|submit|toggle|begin|start|finish|animation\w{3,9}|transition\w{3,6}|drag\w{0,5}|drop|wheel|scroll|show"
+           r"|copy|cut|paste|before\w{3,12}|touch\w{3,6}|resize|hashchange|message|pageshow|play\w{0,4}|canplay)")
+
 _XSS = [
-    ("script_tag", re.compile(r"<\s*script[\s>]"), Severity.HIGH,
-     "Inline <script> tag."),
-    ("event_handler", re.compile(r"\bon(?:error|load|click|mouseover|focus)\s*="), Severity.HIGH,
-     "HTML event-handler attribute carrying script."),
-    ("js_uri", re.compile(r"javascript\s*:"), Severity.MEDIUM,
-     "javascript: URI scheme."),
-    ("svg_vector", _Seq(r"<\s*svg[\s>/]", r"\bon\w{2,30}\s*="), Severity.HIGH,
+    ("script_tag",
+     re.compile(r"<\s*script(?:\s*/|\s+[\w:-]{1,40}\s*=|[\s>]*\s*[^\s<]{0,60}[(=;{`\[+])|['\">]\s*<\s*script[\s>]"),
+     Severity.HIGH, "Inline <script> tag."),
+    ("script_tag", re.compile(r"<\s*script[\s>]"), Severity.LOW,
+     "Mention of a <script> tag."),
+    ("event_handler",
+     re.compile(r"<[a-z!?/][^<>]*[\s/\"'\x00-\x1f]on[a-z]{3,30}\s*="
+                r"|['\"][\s/]*(?:[a-z-]{1,30}(?:\s?=\s?[^\s\"'<>]{0,40})?\s){0,3}" + _EVENTS + r"\s*=\s*[\"'\w]"
+                r"|(?<![.\w$])" + _EVENTS + r"=[\"']?(?!(?:async\s+)?function\b)[\w.\[\]]{1,60}\s?[(`=]"),
+     Severity.HIGH, "HTML event-handler attribute carrying script."),
+    ("js_uri",
+     re.compile(r"(?:=|\burl\()\s*[\"']?\s*(?:j\s?a\s?v\s?a|v\s?b)\s?s\s?c\s?r\s?i\s?p\s?t\s?:(?!\s*(?:void\s*\(|;|[\"']))"
+                r"|\bdata\s*:\s*(?:text/html|image/svg\+?\s?xml|application/xhtml)[^,<>]{0,60},"),
+     Severity.HIGH, "Script URI used as an attribute or parameter value."),
+    ("js_uri",
+     re.compile(r"(?:j\s?a\s?v\s?a|v\s?b)\s?s\s?c\s?r\s?i\s?p\s?t\s?:(?!\s*void\s*\()\s*[^\s\"'<>]{0,80}[(`=/\[]"),
+     Severity.MEDIUM, "javascript: URI scheme."),
+    ("svg_vector", _Seq(r"<\s*svg[\s>/]", r"<[^<>]*\bon\w{3,30}\s*=|^[^<>]*\bon\w{3,30}\s*="), Severity.HIGH,
      "SVG-based XSS vector."),
     ("img_onerror", re.compile(r"<\s*img[^<>]+onerror\s*="), Severity.HIGH,
      "Classic <img onerror=> XSS."),
+    ("html_injection",
+     re.compile(r"<\s*iframe[^<>]+srcdoc\s*=|\bstyle\s*=[^<>]{0,200}(?:\bexpression\s*\(|-moz-binding|\bbehaviou?r\s*:)"
+                r"|<\s*(?:object|embed|applet)[^<>]+\bdata\s*:\s*text/"),
+     Severity.HIGH, "Markup that runs script without a <script> tag."),
+    # Only where the first quote in the value is the one being closed.
+    ("js_breakout",
+     re.compile(r"^[^'\"]{0,300}['\"][\s)\]};]{0,8}[-+*/,;|&^%?:]{1,4}\s*(?:(?:window|self|top)[.\[]['\"]?)?"
+                r"(?:alert|confirm|prompt|eval|fetch|import|print)\s?[(`]"
+                r"|\beval\s*\(\s*(?:atob|unescape|string\.fromcharcode|location)\b"),
+     Severity.HIGH, "Value closes a script string and calls a function."),
 ]
 
+_CMD_PATH = r"(?:/(?:usr/)?(?:local/)?s?bin/)"
+# Unmistakable commands, and ones that are also ordinary words (cat, id, find).
+_CMD_STRONG = (r"(?:whoami|wget|curl|ifconfig|ipconfig|uname|netstat|nslookup|powershell|pwsh|bash|systeminfo|tasklist"
+               r"|ncat|chmod|busybox|phpinfo|cmd\.exe)\b(?!\s*=|-|\s\|\s)")
+_CMD_WORD = r"(?:ls|cat|id|nc|sh|ps|dir|pwd|rm|ping|sleep|type|head|tail|echo|perl|python[23]?|php|ruby|net|cmd|zsh|touch|traceroute|dig|env|set|ver)"
+_CMD_ARGS = (r"(?:\s+(?:[-/\\$~*%<>'\"]|c:|\.{1,2}/)|\s*[<>;&|]\s*[-/\\$~*%&|]|\s*[<>]|\s*\$\{?ifs\b"
+             r"|\s*;?" + _END + r")(?!=)")
+_CMD_PHRASE = (r"(?:sleep\s+\d|ping\s+(?:\d|[\w-]{1,60}\.\w)|net\s+(?:user|view|localgroup|share|start|use)\b"
+             r"|echo\s[^;|&<>\n]{1,80}>|echo\s?(?:\$|[\w'\"]{1,40}\$\()|cat\s+[\w./-]{1,80}\.(?:php|conf|ini|env|txt|sh|py|log)\b)")
+_CMD = r"(?:" + _CMD_PATH + r"\w|" + _CMD_STRONG + r"|" + _CMD_PHRASE + r"|" + _CMD_WORD + _CMD_ARGS + r")"
+
 _CMDI = [
-    # The lookahead skips ordinary query parameters (&id=5) and locales (; id-ID).
-    ("shell_metachars", re.compile(r"[;&|`]\s*(?:ls|cat|id|whoami|wget|curl|nc|bash|sh|powershell)\b(?!\s*=|-)"),
+    ("shell_metachars",
+     re.compile(r"(?:;|\||&&|&\s|(?:^|=)&|=`)\s*" + _CMD + r"|&\s*" + _CMD_STRONG + r"|=\s?`" + _CMD_WORD + r"\b[^`]{0,200}`|(?<![\w\s])[|;]\s?id\s?[|;]"
+                r"|[;|&]\s*\{\s*" + _CMD_WORD + r"\s*,"),
      Severity.CRITICAL, "Shell metacharacter chaining into a command."),
-    ("command_substitution", re.compile(r"\$\(|\b`[^`]+`"), Severity.HIGH,
-     "Command substitution $(...) / backticks."),
-    ("reverse_shell_hint", re.compile(r"/dev/tcp/|bash\s+-i|nc\s+-e|mkfifo"), Severity.CRITICAL,
+    ("newline_command",
+     re.compile(r"^\S{0,300}[ ]?[\r\n]\s*" + _CMD), Severity.HIGH,
+     "Line break followed by a shell command."),
+    ("command_substitution",
+     re.compile(r"\$\(\(\s*\d+\s*[ *+-]\s*\d+\s*\)\)|\$\(\s*echo\b|[(.]`echo\s[^`]{0,200}`[).]"
+                r"|\$\(\s*(?:" + _CMD_PATH + r"|" + _CMD_STRONG + r"|" + _CMD_WORD + r"(?:\)|" + _CMD_ARGS + r")|" + _CMD_PHRASE + r")"
+                r"|(?:^|[=;|&'\"@])\s?`\s*(?:" + _CMD_PATH + r"|" + _CMD_STRONG + r"|" + _CMD_WORD + r"\b)[^`]{0,200}`(?:[;&'\"|]|" + _END + r")"),
+     Severity.HIGH, "Command substitution $(...) / backticks."),
+    ("shell_expansion",
+     re.compile(r"\$\{?ifs\b|\(\)\s*\{\s*:\s*;?\s*\}\s*;"), Severity.HIGH,
+     "Shell expansion trick (${IFS}, Shellshock function)."),
+    ("code_execution",
+     re.compile(r"(?<![.\w])(?:system|shell_exec|passthru|popen|proc_open|exec)\s*\(\s*['\"$](?!\s*\))"
+                r"|\bphpinfo\s*\(\s*\)|<\?php\s|\bos\.(?:system|popen)\s*\(|\bruntime\.getruntime\s*\("),
+     Severity.MEDIUM, "Server-side code calling a shell."),
+    ("reverse_shell_hint", re.compile(r"/dev/tcp/\d|/dev/tcp/[\w.-]{1,80}/\d|\bbash\s+-i\b|\bnc\s+-e\b|\bmkfifo\s"), Severity.CRITICAL,
      "Reverse-shell construction."),
 ]
 
+_SEP = r"(?:[/\\]|0x2f|0x5c){1,4}"
+_UP = r"(?:\.{2,4};?" + _SEP + r"(?:\." + _SEP + r")?)"
+# The whole value is a path, rather than text that mentions one.
+_VALUE = r"(?:^|[=\x00]|\.[/\\]|file:/{0,2})"
+
 _TRAVERSAL = [
-    ("dot_dot_slash", re.compile(r"(?:\.\./){2,}|(?:\.\.\\){2,}"), Severity.HIGH,
+    ("dot_dot_slash", re.compile(_UP + r"{3}|(?:^|[=/\\])" + _UP + r"{2}"), Severity.HIGH,
      "Directory traversal sequence."),
-    ("sensitive_file", re.compile(r"/etc/passwd|/etc/shadow|boot\.ini|win\.ini"), Severity.HIGH,
+    # '../../lib/x' is an ordinary relative import or link.
+    ("dot_dot_slash", re.compile(_UP + r"{2}"), Severity.LOW,
+     "Relative path climbing two directories."),
+    ("sensitive_file",
+     re.compile(r"/etc[/\\]{1,4}(?:passwd|shadow|master\.passwd|sudoers)|(?:boot|win)\.ini\b|/proc/(?:self|\d+)/(?:environ|cmdline|fd|maps|status)"
+                r"|windows[/\\]{1,4}(?:system\.ini|repair[/\\]|system32[/\\]{1,4}(?:drivers|config|cmd\.exe))"
+                r"|\.ssh/(?:id_|authorized_keys)|\.aws/credentials|" + _VALUE + r"/{0,4}web-inf/"
+                r"|" + _VALUE + r"[/\\]{0,4}etc[/\\]{1,4}(?:hosts|issue|group|motd|fstab|crontab)(?:\x00|" + _END + r")"),
+     Severity.HIGH,
      "Attempt to read a sensitive system file."),
+    ("sensitive_file",
+     re.compile(r"(?:^|[=/\\])\.(?:git/(?:config|head|index)|svn/entries|env|ht(?:access|passwd)|bash_history)(?:\.\w{1,12})?(?:[?\x00]|" + _END + r")"
+                r"|" + _VALUE + r"/{1,4}(?:etc|proc|root|var/(?:log|lib|mail|spool)|usr/local/(?:etc|apache2?|php\d?))/[\w./@-]{2,200}(?:\x00|" + _END + r")"),
+     Severity.MEDIUM,
+     "Request for a private dotfile or absolute system path."),
+    ("stream_wrapper",
+     re.compile(r"\bphp://(?:filter|input|std(?:in|out)|fd|memory|temp)|\b(?:expect|phar|zip|compress\.\w{1,6}|glob|ogg)://"
+                r"|\bdata:(?://)?text/plain\s*[;,]|\bfile:/{2,4}(?:etc|proc|var|root|dev|windows|[a-z]:)[/\\]"),
+     Severity.HIGH,
+     "Stream wrapper (php://, phar://, file://) used for file inclusion."),
 ]
 
+# Expression delimiters of the common template engines.
+_OPEN = r"(?:\{\{|[$#*@%]\{|<%=?|\{%|@\()"
+
 _SSTI = [
-    ("template_expr", _Seq(r"\{\{", r"\}\}"), Severity.MEDIUM,
-     "Template-expression payload (possible SSTI)."),
-    ("template_expr", _Seq(r"\$\{", r"\}"), Severity.MEDIUM,
-     "Template-expression payload (possible SSTI)."),
-    ("template_expr", _Seq(r"<%=", r"%>"), Severity.MEDIUM,
-     "Template-expression payload (possible SSTI)."),
+    ("template_expr",
+     re.compile(r"(?:\{\{|[#*%]\{|<%=?|@\()[^{}<>]{0,20}?\d\s*[*+/-]\s*'?\d|\$\{\s*'?\d+'?\s*[*]\s*'?\d+'?\s*\}"
+                r"|" + _OPEN + r"[^{}<>]{0,80}?(?:__(?:class|globals|init|import|builtins|mro|subclasses)__|\bsubclasses\b"
+                r"|java\.|\bgetruntime\b|\bgetclass\(|\bos\.(?:system|popen)\(|\bfilter\(.system|#_?\w{1,30}\s*=)"
+                r"|\{\{[^{}<>]{0,80}?(?:\b_self\b|\bconstructor\b|\bcycler\b|\blipsum\b|\bjoiner\b|\|\s?attr\s?\("
+                r"|\bconfig(?:\s*[}|]|\.items)|\bself\s*[.\[}]|\brequest(?:\s*\}|\.application|\[))"
+                r"|\{%\s*(?:import\s+os|debug)\b"
+                r"|<\#assign\b|\?new\(\)|\#set\s*\(\s*\$\w|\{/?php\}"
+                r"|\.__(?:subclasses|globals|builtins|mro)__\b|\#_memberaccess\b|\bt\(java\."),
+     Severity.HIGH, "Template expression evaluating code (SSTI)."),
+    ("template_expr", _Seq(r"\{\{", r"\}\}"), Severity.LOW, "Template placeholder."),
+    ("template_expr", _Seq(r"\$\{", r"\}"), Severity.LOW, "Template placeholder."),
+    ("template_expr", _Seq(r"<%=", r"%>"), Severity.LOW, "Template placeholder."),
 ]
 
 _JNDI = [
     ("jndi_lookup",
-     re.compile(r"\$\{(?:jndi:|::-|(?:lower|upper):|env:[^{}]{0,60}:-)"),
+     re.compile(r"\$\{(?:jndi:|::-|(?:lower|upper):|(?:env|sys|ctx|main|java|date|bundle|map):[^{}]{0,60}(?::-|'))"
+                r"|\bjndi:(?:ldaps?|rmi|dns|iiop|nis|corba|http)"),
      Severity.CRITICAL,
      "JNDI lookup expression (Log4Shell-style) — remote class loading."),
 ]
 
+_XXE = [
+    ("external_entity",
+     re.compile(r"<!entity\s|<xi:include\b|<!doctype\s+(?!html\b)[\w:.-]{1,80}\s+(?:system|public)\s+[\"']"), Severity.HIGH,
+     "XML external entity or XInclude."),
+    ("internal_subset", re.compile(r"<!doctype\s+[^<>\[]{1,200}\["), Severity.MEDIUM,
+     "XML document defining its own DTD."),
+]
+
+_SSRF = [
+    ("cloud_metadata",
+     re.compile(r"\b169\.254\.169\.254\b|\bmetadata\.google\.internal\b|//100\.100\.100\.200\b|\b2852039166\b|\b0xa9fea9fe\b"
+                r"|\b0xa9\.0xfe\.|\b0251\.0?376\.|\[fd00:ec2::254\]|\[::ffff:a9fe:"),
+     Severity.HIGH, "Cloud metadata address — credential theft via SSRF."),
+    ("obfuscated_address",
+     re.compile(r"://(?:[^/@\s]{0,60}@)?(?:2130706433|0x7f[0-9a-f.x]{1,20}|0177\.|127\.\d{1,3}(?:[:/]|$)|0(?:[:/]|$)|\[::ffff:)"
+                r"|://[\w.-]{0,60}(?:127|10|169|192)[.-]\d{1,3}[.-]\d{1,3}[.-]\d{1,3}\.(?:nip|sslip|xip)\.io"),
+     Severity.HIGH, "Internal address written in an unusual form."),
+    ("internal_scheme", re.compile(r"\b(?:gopher|dict|tftp|netdoc)://\S"), Severity.HIGH,
+     "URL scheme used to reach internal services."),
+    ("internal_address",
+     re.compile(r"://(?:[^/@\s]{0,60}@)?(?:localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b|\[::1?\]|10\.\d|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)"),
+     Severity.LOW, "URL pointing at a loopback or private address."),
+]
+
+_CRLF = [
+    ("header_injection",
+     re.compile(r"^\S{0,1000}[ ]?[\r\n]\s*(?:set-cookie\s*:\s*[\w-]+=|location\s*:\s*(?:https?:)?//|content-(?:length\s*:\s*\d|type\s*:\s*\w+/)"
+                r"|transfer-encoding\s*:|access-control-[\w-]{1,40}\s*:|x-[\w-]{1,40}\s*:|refresh\s*:\s*\d|b?cc\s*:\s*\S{1,80}@|http/\d)"
+                r"|^\S{0,1000}(?:\r\n|\n){2}\s*<(?:html|script|body|svg|img)\b"),
+     Severity.HIGH, "Line break followed by an HTTP header (response splitting)."),
+]
+
 _CLASSES = [
     ("sqli", _SQLI),
+    ("nosql", _NOSQL),
+    ("ldap", _LDAP),
     ("xss", _XSS),
     ("cmdi", _CMDI),
     ("traversal", _TRAVERSAL),
     ("ssti", _SSTI),
     ("jndi", _JNDI),
+    ("xxe", _XXE),
+    ("ssrf", _SSRF),
+    ("crlf", _CRLF),
 ]
+_MULTILINE = {"newline_command", "header_injection"}
 
 
 def scan_payload(value: str, where: str = "") -> List[Finding]:
@@ -363,19 +617,23 @@ def scan_payload(value: str, where: str = "") -> List[Finding]:
     if not raw:
         return []
 
-    findings = _scan_evasion(raw, where)
-    return findings + _scan_classes(raw, where, _CLASSES)
+    attacks = _scan_classes(raw, where, _CLASSES)
+    hides_attack = any(f.severity >= Severity.MEDIUM for f in attacks)
+    return _scan_evasion(raw, where, hides_attack) + attacks
 
 
 def _scan_classes(raw: str, where: str, classes) -> List[Finding]:
     findings: List[Finding] = []
-    spaced, stripped = _norm_forms(raw)
+    folded = _decode_and_fold(raw)
+    spaced, stripped = _norm_forms(folded)
+    forms = (spaced,) if stripped == spaced else (spaced, stripped)
     for category, sigs in classes:
         seen = set()
         for technique, rx, sev, desc in sigs:
             if technique in seen:
                 continue
-            if rx.search(spaced) or rx.search(stripped):
+            # Line-break signatures need the text before whitespace is collapsed.
+            if any(rx.search(text) for text in ((folded,) if technique in _MULTILINE else forms)):
                 seen.add(technique)
                 findings.append(Finding(
                     category, technique, sev, desc, where, spaced[:120],

@@ -76,6 +76,7 @@ def evaluate(samples: Iterable[Sample], mode: str = "value",
         c = classes[s.label]
         c["n"] += 1
         c["detected"] += bool(hits)
+        c["any"] += bool(findings)
         c["high"] += any(f.severity >= Severity.HIGH for f in findings)
         c["classified"] += any(f.category == s.label for f in hits)
         if bool(hits) == (s.label == "benign"):
@@ -93,6 +94,7 @@ def evaluate(samples: Iterable[Sample], mode: str = "value",
         "attack": {**_rates(total), "classes": {k: _rates(classes[k]) for k in sorted(classes)}},
         "benign": {"n": benign["n"], "false_positives": benign["detected"],
                    "fp_rate": _ratio(benign["detected"], benign["n"]),
+                   "flagged_any": benign["any"], "flagged_any_rate": _ratio(benign["any"], benign["n"]),
                    "false_positives_high": benign["high"],
                    "fp_rate_high": _ratio(benign["high"], benign["n"]),
                    "by_signature": dict(noisy.most_common())},
@@ -126,7 +128,8 @@ def render(name: str, r: dict, show_errors: bool = False) -> str:
     b = r["benign"]
     if b["n"]:
         out.append(f"benign: {b['n']} values, false positives {b['false_positives']} ({_pct(b['fp_rate'])}), "
-                   f">=HIGH {b['false_positives_high']} ({_pct(b['fp_rate_high'])})")
+                   f">=HIGH {b['false_positives_high']} ({_pct(b['fp_rate_high'])}), "
+                   f"any severity {b['flagged_any']} ({_pct(b['flagged_any_rate'])})")
         out += [f"    {count:>5}  {sig}" for sig, count in list(b["by_signature"].items())[:10]]
     t = r["throughput"]
     out.append(f"throughput: {t['values_per_second']:,} values/s, {t['chars_per_second']:,} chars/s")
