@@ -3,11 +3,11 @@
   const tr = document.documentElement.lang === "tr";
   const T = tr
     ? { loading: "Motor yükleniyor…", ready: "Motor hazır, bu cihazda çalışıyor", failed: "Motor bu tarayıcıda başlatılamadı",
-        clean: "Bulgu yok. Sıradan bir istek gibi görünüyor.", cleanCode: "Bulgu yok.", ms: "ms", line: "satır",
+        clean: "Bulgu yok. Bu, güvenli olduğunu kanıtlamaz.", cleanCode: "Bulgu yok. Bu, güvenli olduğunu kanıtlamaz.", ms: "ms", line: "satır",
         fix: "Önerilen düzeltme", quiet: "Henüz uyarı yok.", stop: "Duraklat", go: "Sürdür", slow: "Motor yanıt vermedi, yeniden başlatıldı.",
         big: "Dosya 20 MB'tan büyük.", done: "satır okundu" }
     : { loading: "Loading the engine…", ready: "Engine ready, running on this device", failed: "The engine could not start in this browser",
-        clean: "No findings. This looks like an ordinary request.", cleanCode: "No findings.", ms: "ms", line: "line",
+        clean: "No findings. That does not prove it is safe.", cleanCode: "No findings. That does not prove it is safe.", ms: "ms", line: "line",
         fix: "Suggested fix", quiet: "No alerts yet.", stop: "Pause", go: "Resume", slow: "The engine did not answer and was restarted.",
         big: "The file is larger than 20 MB.", done: "lines read" };
   const $ = (id) => document.getElementById(id);

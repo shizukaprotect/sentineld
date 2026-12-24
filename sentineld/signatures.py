@@ -516,6 +516,12 @@ _VALUE = r"(?:^|[=\x00]|\.[/\\]|file:/{0,2})"
 _TRAVERSAL = [
     ("dot_dot_slash", re.compile(_UP + r"{3}|(?:^|[=/\\])" + _UP + r"{2}"), Severity.HIGH,
      "Directory traversal sequence."),
+    # One step is enough in a parameter (?file=../config.php), where relative links are
+    # rare; images, styles and scripts are the exception.
+    ("dot_dot_slash",
+     re.compile(r"(?:=|\":\s?\")" + _UP + r"(?![^&\s\"]{0,200}\.(?:png|jpe?g|gif|svg|webp|ico|css|m?js|woff2?)(?:[&?#\"\s]|$))"),
+     Severity.MEDIUM,
+     "Parameter that starts by climbing out of its directory."),
     # '../../lib/x' is an ordinary relative import or link.
     ("dot_dot_slash", re.compile(_UP + r"{2}"), Severity.LOW,
      "Relative path climbing two directories."),

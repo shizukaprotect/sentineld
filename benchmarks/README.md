@@ -37,6 +37,10 @@ verdicts, 0.2 points). The tables show the numbers from before that review.
 bundled holdout and 64.0% on HttpParams command injection (89 values). The rate of
 false positives on the sets rescored did not change.
 
+Later, a parameter that starts with a single `../` became `MEDIUM`. Rescoring gave no new
+false positive on any benign set (55,000 values), 95.2% recall on the bundled holdout, and
+36 more of 10,000 Fwaf bad queries. The HttpParams results stayed the same.
+
 ## Results
 
 1.1.0 before and after the change, value mode, threshold `MEDIUM`.
@@ -111,7 +115,7 @@ machine vary by tens of percent. 100 KB of a repeated hostile fragment took unde
   names (`c'a't`), and `; ps aux` are missed.
 - **SQL.** `generate_series` and heavy-query delays, `make_set`, `iif`, and stacked
   `begin … end` are missed, as are single probe characters such as `'`.
-- **Single `../`**, unusual absolute paths, doubled-percent encodings (`%%32%%66`) and
+- **Single `../`** outside a parameter, or before an image, style or script; unusual absolute paths, doubled-percent encodings (`%%32%%66`) and
   base64-wrapped payloads are missed.
 - **Remote file inclusion** and browser-specific historical XSS are not covered.
 - **SSTI recall fell** on the public list: a bare `{{ x }}` is now `LOW`, since

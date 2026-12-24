@@ -65,6 +65,22 @@ def test_lists_and_tables_with_addresses_stay_low(value):
     assert all(f.severity <= Severity.LOW for f in scan_payload(value))
 
 
+@pytest.mark.parametrize("path, body", [
+    ("/file?name=../config.php", None), ("/file?a=1&name=..%2Fconfig.php", None), ("/file?name=../secret", None),
+    ("/", '{"file": "../config.php"}'), ("/", "a=1&file=../config.php")])
+def test_one_step_up_in_a_parameter(path, body):
+    from sentineld import Severity
+    found = [f.severity for f in scan_request("POST", path, None, body) if f.technique == "dot_dot_slash"]
+    assert found == [Severity.MEDIUM]
+
+
+@pytest.mark.parametrize("path", [
+    "/page?img=../images/logo.png", "/page?css=../a/site.css&v=2", "/docs/../README.md", "/a?q=wait...+/+what", "/a?q=1../2"])
+def test_ordinary_relative_paths_are_below_medium(path):
+    from sentineld import Severity
+    assert all(f.severity < Severity.MEDIUM for f in scan_request("GET", path))
+
+
 def test_waitfor_delay_has_no_parenthesis():
     assert "sql_functions" in techniques(scan_payload("1; WAITFOR DELAY '0:0:5'"))
 

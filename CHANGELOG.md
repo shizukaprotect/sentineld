@@ -4,6 +4,8 @@
 - A website with a live demo: the real engine runs in the visitor's browser, on a request,
   a live log or a piece of code.
 - README in English and Turkish.
+- A parameter that starts with a single `../`, as in `?file=../config.php`, is MEDIUM.
+  Images, styles and scripts are exempt.
 
 ## 1.3.0
 
