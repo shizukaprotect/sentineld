@@ -1,7 +1,7 @@
 """
 Command-line interface for sentineld.
 
-    sentineld logs ACCESS_LOG [--min-severity LOW] [--json]
+    sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow]
     sentineld scan "GET" "/path?x=..." [--body STR]
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
     sentineld sentry --ports 23,2323,3389 [--host 127.0.0.1]
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from typing import List
@@ -26,6 +27,7 @@ from .agents.reporting import printable
 from .signatures import Severity, scan_request
 from .log_analyzer import LogAnalyzer
 from .host_scan import scan_host
+from .live import LiveAnalyzer, follow
 from .net_sentry import NetSentry
 
 
@@ -53,15 +55,45 @@ def _to_dict(f) -> dict:
     return d
 
 
+def _stdin():
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")      # logs hold whatever clients sent
+    return sys.stdin
+
+
+def _cmd_follow(args) -> int:
+    """Report each finding as soon as its line arrives, one per output line."""
+    live = LiveAnalyzer(burst_window_seconds=args.burst_window, burst_threshold=args.burst_threshold)
+    alerted = False
+    try:
+        for line in _stdin() if args.access_log == "-" else follow(args.access_log):
+            before = live.unparsed_lines
+            for alert in live.feed(line):
+                if Severity[alert["severity"]] < args.min_severity:
+                    continue
+                alerted = True
+                text = "{time} {severity:<8} {ip} {category}/{technique}: {description}".format(**alert)
+                print(json.dumps(alert) if args.json else printable(text), flush=True)
+            if live.unparsed_lines > before == 0:
+                print("warning: a line in an unknown format was not analysed", file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        pass
+    if live.unparsed_lines:
+        print(f"warning: {live.unparsed_lines} line(s) in an unknown format were not analysed", file=sys.stderr)
+        if not live.parsed_lines:
+            return 2
+    return 1 if alerted else 0
+
+
 def _cmd_logs(args) -> int:
+    if args.follow:
+        return _cmd_follow(args)
     analyzer = LogAnalyzer(
         burst_window_seconds=args.burst_window,
         burst_threshold=args.burst_threshold,
     )
     if args.access_log == "-":
-        src = sys.stdin
-        if hasattr(src, "reconfigure"):
-            src.reconfigure(encoding="utf-8", errors="replace")      # logs hold whatever clients sent
+        src = _stdin()
     else:
         src = open(args.access_log, encoding="utf-8", errors="replace")
     try:
@@ -131,9 +163,15 @@ def _cmd_sentry(args) -> int:
     return 0
 
 
+def _version() -> str:
+    from . import __version__
+    return __version__
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sentineld",
                                 description="Passive defensive detection toolkit.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     p.add_argument("--json", action="store_true", help="emit findings as JSON")
     p.add_argument("--min-severity", type=_sev, default=Severity.LOW,
                    help="INFO|LOW|MEDIUM|HIGH|CRITICAL (default LOW)")
@@ -146,6 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pl = sub.add_parser("logs", parents=[common], help="analyze a web access log")
     pl.add_argument("access_log", help="path to access log, or - for stdin")
+    pl.add_argument("--follow", action="store_true",
+                    help="keep reading and report findings as they happen (with --json, one object per line)")
     pl.add_argument("--burst-window", type=int, default=60)
     pl.add_argument("--burst-threshold", type=int, default=100)
     pl.set_defaults(func=_cmd_logs)
@@ -177,8 +217,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):      # a cp1254 or ASCII terminal must not lose the report
+            stream.reconfigure(errors="backslashreplace")
     try:
         return args.func(args)
+    except BrokenPipeError:                     # "| head" has seen enough
+        sys.stdout = open(os.devnull, "w")
+        return 141
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, LLMError) as exc:

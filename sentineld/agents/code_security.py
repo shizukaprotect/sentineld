@@ -38,7 +38,7 @@ _ASSIGNED = re.compile(
     r"""(?i)\b([a-z0-9_.-]{0,40}(?:passwd|password|secret|token|api_?key|access_?key|private_?key)[a-z0-9_]{0,20})"""
     r"""["']?\s{0,5}(?::=|=>|[:=])\s{0,5}(["'])([^"'\n]{8,200})\2""")
 _ENV_ASSIGNED = re.compile(
-    r"(?i)^\s*(?:export\s+)?([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY)[A-Z0-9_]*)=([^\s\"'#$]{8,200})\s*$")
+    r"(?i)^\s*(?:export\s+)?([A-Z0-9_]{0,60}(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY)[A-Z0-9_]{0,60})=([^\s\"'#$]{8,200})\s*$")
 _HINT = re.compile(r"(?i)passw|secret|token|api_?key|access_?key|private_?key")
 _PLACEHOLDER = re.compile(
     r"(?i)example|changeme|change_me|placeholder|your[_-]|dummy|redacted|xxxx|\*\*\*|<[^>]+>|\$\{|\{\{|%\(|"
@@ -128,6 +128,27 @@ class SecretsAgent(Agent):
 # Python
 # --------------------------------------------------------------------------- #
 
+_CODING = re.compile(r"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
+
+
+def _odd_encoding(source: SourceFile) -> List[AgentFinding]:
+    """A declared encoding such as UTF-7 turns what reads as a comment into code."""
+    for number, line in enumerate(source.lines[:2], 1):
+        m = _CODING.match(line)
+        if not m:
+            continue
+        ascii_bytes = bytes(range(128))
+        try:
+            harmless = ascii_bytes.decode(m[1]) == ascii_bytes.decode("ascii")
+        except (LookupError, ValueError, TypeError):
+            harmless = False
+        if not harmless:
+            return [AgentFinding(
+                "PY-ENCODING", H, f"The declared encoding {m[1]!r} can hide code from readers and scanners.",
+                source.path, number, line.strip()[:160], "Save the file as UTF-8.", "CWE-506")]
+    return []
+
+
 _SQL_TEXT = re.compile(r"(?is)\b(?:select\b.+\bfrom|insert\s+into|update\b.+\bset|delete\s+from|drop\s+table)\b")
 _SECRET_NAME = re.compile(r"(?i)token|secret|passw|session_?id|nonce|otp|api_?key|salt")
 _REQUESTS = {f"requests.{m}" for m in ("get", "post", "put", "patch", "delete", "head", "options", "request")}
@@ -208,10 +229,10 @@ def scan_python(source: SourceFile) -> List[AgentFinding]:
     tree = source.tree
     if tree is None:
         err = source.syntax_error
-        return [AgentFinding("PY-SYNTAX", M, f"Not analysed, the file does not parse: {err.msg if err else ''}",
+        return _odd_encoding(source) + [AgentFinding("PY-SYNTAX", M, f"Not analysed, the file does not parse: {err.msg if err else ''}",
                              source.path, (err.lineno or 0) if err else 0, "", "Fix the syntax error.")]
     aliases = import_aliases(tree)
-    out: List[AgentFinding] = []
+    out = _odd_encoding(source)
 
     def add(node, rule, sev, message, fix, cwe):
         out.append(AgentFinding(rule, sev, message, source.path, node.lineno,

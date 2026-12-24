@@ -31,6 +31,7 @@ Each hit is returned as a :class:`Finding`.
 from __future__ import annotations
 
 import html
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -620,7 +621,7 @@ def scan_payload(value: str, where: str = "") -> List[Finding]:
     """
     if value is None:
         return []
-    raw = str(value)
+    raw = _text(value)
     if not raw:
         return []
 
@@ -676,6 +677,59 @@ def _scan_classes(raw: str, where: str, classes) -> List[Finding]:
     return findings
 
 
+def _text(value) -> str:
+    return value.decode("utf-8", "replace") if isinstance(value, (bytes, bytearray)) else str(value)
+
+
+# Nothing in here can start an attack, so such a field needs no scan of its own.
+_HARMLESS = re.compile(r"[\w.,:/@+-]*")
+
+
+def _query_values(query: str) -> List[str]:
+    return [value if eq else name for name, eq, value in (part.partition("=") for part in query.split("&"))]
+
+
+def _body_values(body: str) -> List[str]:
+    """The strings of a JSON document, or the values of a form; [] for anything else."""
+    text = body.strip()
+    if text[:1] in ("{", "["):
+        try:
+            todo = [json.loads(text)]
+        except (ValueError, RecursionError):
+            return []
+        out: List[str] = []
+        while todo:
+            node = todo.pop()
+            if isinstance(node, str):
+                out.append(node)
+            elif isinstance(node, dict):
+                out.extend(node)
+                todo.extend(node.values())
+            elif isinstance(node, list):
+                todo.extend(node)
+        return out
+    return _query_values(text) if "=" in text and "\n" not in text else []
+
+
+def _with_fields(whole: str, values: List[str], where: str) -> List[Finding]:
+    """Scan *whole* and each field. Some signatures depend on where a value
+    starts, and a quote in an earlier field must not hide an attack in a later one."""
+    best = {(f.category, f.technique): f for f in scan_payload(whole, where)}
+    for value in dict.fromkeys(values):
+        if _HARMLESS.fullmatch(value):
+            continue
+        for f in _scan_classes(value, where, _CLASSES):
+            known = best.get((f.category, f.technique))
+            if known is None or f.severity > known.severity:
+                best[(f.category, f.technique)] = f
+    return list(best.values())
+
+
+def scan_target(target: str, where: str = "path") -> List[Finding]:
+    """Scan a request target: the whole of it and each query parameter."""
+    return _with_fields(target, _query_values(target.partition("?")[2]), where)
+
+
 def scan_request(
     method: str,
     path: str,
@@ -689,17 +743,19 @@ def scan_request(
     those fire from any logged header. Returns findings, highest severity first.
     """
     findings: List[Finding] = []
-    findings += scan_payload(path, where="path")
+    findings += scan_target(_text(path), where="path")
     if body:
-        findings += scan_payload(body, where="body")
+        text = _text(body)
+        findings += _with_fields(text, _body_values(text), "body")
     if headers:
         full = {"user-agent", "referer", "cookie", "x-forwarded-for"}
         for key, val in headers.items():
             if not val:
                 continue
+            key, val = _text(key), _text(val)       # ASGI servers pass bytes
             if key.lower() in full:
                 findings += scan_payload(val, where=key)
             else:
-                findings += _scan_classes(str(val), key, [("jndi", _JNDI)])
+                findings += _scan_classes(val, key, [("jndi", _JNDI)])
     findings.sort(key=lambda f: f.severity, reverse=True)
     return findings

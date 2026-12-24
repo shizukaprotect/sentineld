@@ -6,7 +6,7 @@ import difflib
 import os
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Iterable, List, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from .base import Proposal
 
@@ -31,6 +31,30 @@ def safe_target(root: Path, rel: str) -> Path:
         if current.is_symlink():
             raise UnsafePath(f"refusing symlinked path {rel!r}")
     return current
+
+
+def write_output(path: str, text: str, root: Optional[Path] = None) -> None:
+    """Write a report or patch to *path*, refusing to go through a symbolic link.
+
+    The scanned project may contain a link named like the output file; following
+    it would overwrite a file of the user with text the project controls. Links
+    above the project and the current folder are the user's own and are fine.
+    """
+    full = Path(os.path.abspath(path))
+    parts = [full]
+    for base in [Path.cwd()] + ([root, Path(os.path.abspath(root))] if root else []):
+        if base in full.parents:
+            parts += [p for p in full.parents if base in p.parents]
+    if not str(full).startswith(("/dev/", "/proc/")):
+        for part in parts:
+            if part.is_symlink():
+                raise UnsafePath(f"refusing to write through the symbolic link {part}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if not str(full).startswith(("/dev/", "/proc/")):
+        flags |= getattr(os, "O_NOFOLLOW", 0)       # in case it appeared just now
+    # newline="" keeps CRLF inside a patch exactly as it is
+    with os.fdopen(os.open(full, flags, 0o666), "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
 
 
 def _lines(text: str) -> List[str]:

@@ -11,7 +11,7 @@ raises on malformed input, and does an amount of work proportional to the file s
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from ..signatures import Severity
@@ -397,6 +397,8 @@ _PHP_EMBEDDED = re.compile(r"(\$\w+)(?:(\[)([^\]\s'\"]{1,80}|'[^'\n]{1,80}')\]|(
 
 
 class _PhpLexer(_Lexer):
+    line_words: Optional[Dict[str, List[Tuple[int, int]]]] = None      # first word of each line -> its spans
+
     def lex(self) -> "_PhpLexer":
         self._html()
         self.scan()
@@ -456,13 +458,19 @@ class _PhpLexer(_Lexer):
         self.pos = end + 1
 
     def _heredoc(self, m) -> None:
-        end = re.compile(rf"^[ \t]*{re.escape(m['tag'])}\b", re.M).search(self.src, self.pos)
-        stop = end.start() if end else len(self.src)
+        if self.line_words is None:     # indexed once; searching from every heredoc took quadratic time
+            index: Dict[str, List[Tuple[int, int]]] = {}
+            for w in re.finditer(r"^[ \t]*(\w+)", self.src, re.M):
+                index.setdefault(w[1], []).append(w.span())
+            self.line_words = index
+        ends = self.line_words.get(m["tag"], [])
+        at = bisect_left(ends, (self.pos, 0))
+        stop, after = ends[at] if at < len(ends) else (len(self.src), len(self.src))
         if m["hq"] == "'":
             self.add("s", self.src[self.pos:stop], m.start())
-            self.pos = end.end() if end else stop
+            self.pos = after
         else:
-            self.push("string", "<<<", m.start(), (stop, end.end() if end else stop))
+            self.push("string", "<<<", m.start(), (stop, after))
 
     def _string(self) -> None:
         """One literal chunk of an interpolated string, and what follows it."""
@@ -789,7 +797,7 @@ class _Flow:
     def expr_end(self, i: int) -> int:
         """Where the expression starting at *i* stops: ; , a closer, or two operands in a row."""
         first = i
-        while i < self.size:
+        while i < self.size and self.budget > 0:
             self.budget -= 1
             k, t = self.kind[i], self.text[i]
             if k == ")" or (k == "o" and t in ";,"):
@@ -1829,7 +1837,11 @@ class _PhpFlow(_Flow):
     def _filter(self, name: str, opener: int, start: int, depth: int) -> _Val:
         words = self.text[opener:min(self.mate[opener], opener + 40)]
         filters = [w for w in words if w.startswith("FILTER_") and w not in ("FILTER_DEFAULT", "FILTER_UNSAFE_RAW")]
-        value = _tainted(_SERVER, start) if name == "filter_input" else self.arg(self.args(opener), 0)
+        args = self.args(opener)
+        if name == "filter_input":
+            value = _tainted(_SERVER, start)
+        else:
+            value = self.value(*args[0], depth + 1) if args else _CONST
         if not filters:
             return value
         if filters[0] in ("FILTER_VALIDATE_URL", "FILTER_SANITIZE_URL"):
@@ -2517,7 +2529,10 @@ class PolyglotSecurityAgent(Agent):
     def run(self, ctx: AgentContext) -> AgentOutput:
         out = AgentOutput()
         for source in self._targets(ctx):
-            findings, cut_short = scan_polyglot(source)
+            try:
+                findings, cut_short = scan_polyglot(source)
+            except RecursionError:              # must not cost the findings of the other files
+                findings, cut_short = [], True
             out.findings += findings
             if cut_short:
                 out.notes.append(f"{source.path} is too tangled to follow completely; it was scanned in part")

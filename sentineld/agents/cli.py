@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import signal
 import sys
 from pathlib import Path
+from typing import Callable
 
 from . import (AGENT_TYPES, AgentContext, ClaudeProvider, DevTeam, Orchestrator, TeamReport, select_agents,
                unified_diff, write_proposals)
 from .devteam import describe
 from .infra_security import hash_tree
+from .patching import write_output
 from .reporting import dump_json, printable, render
 
 
@@ -17,10 +20,18 @@ def _say(text: str) -> None:
     print(printable(text), file=sys.stderr)
 
 
-def _write(path: str, text: str) -> None:
-    # newline="" keeps CRLF inside a patch exactly as it is
-    with open(path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
+def _stall_guard() -> Callable[[], None]:
+    """A regular expression cannot be interrupted from another thread. If the main
+    thread gets no turn for 30 s of CPU time, let the system end the process
+    rather than let one hostile file hold it for hours."""
+    if not hasattr(signal, "ITIMER_PROF"):
+        return lambda: None
+    return lambda: signal.setitimer(signal.ITIMER_PROF, 30) and None
+
+
+def _disarm() -> None:
+    if hasattr(signal, "ITIMER_PROF"):
+        signal.setitimer(signal.ITIMER_PROF, 0)
 
 
 def _cmd_list(args) -> int:
@@ -37,7 +48,7 @@ def _cmd_snapshot(args) -> int:
     if not root.is_dir():
         raise NotADirectoryError(f"not a directory: {args.path}")
     files = hash_tree(root, exclude=[out])
-    _write(args.output, json.dumps({"version": 1, "files": files}, indent=1, sort_keys=True) + "\n")
+    write_output(args.output, json.dumps({"version": 1, "files": files}, indent=1, sort_keys=True) + "\n", root)
     _say(f"recorded {len(files)} file(s) in {out}")
     return 0
 
@@ -53,10 +64,11 @@ def _save_results(args, report: TeamReport, root: Path) -> None:
     """Write the baseline and the patch, and apply the changes, as asked for."""
     if args.write_baseline:
         counts = report.fingerprints        # includes what an older --baseline hides
-        _write(args.write_baseline, json.dumps({"version": 1, "findings": counts}, indent=1, sort_keys=True) + "\n")
+        write_output(args.write_baseline,
+                     json.dumps({"version": 1, "findings": counts}, indent=1, sort_keys=True) + "\n", root)
         _say(f"baseline with {sum(counts.values())} finding(s) written to {args.write_baseline}")
     if args.patch:
-        _write(args.patch, unified_diff(report.proposals))
+        write_output(args.patch, unified_diff(report.proposals), root)
         _say(f"{len(report.proposals)} approved file change(s) written to {args.patch}")
     if args.apply:
         for path in write_proposals(root, report.proposals):
@@ -72,7 +84,10 @@ def _cmd_run(args) -> int:
         baseline = data.get("findings") if isinstance(data, dict) else None
         if not isinstance(baseline, dict) or not all(isinstance(n, int) for n in baseline.values()):
             raise ValueError(f"{args.baseline} is not a baseline file")
-    report = Orchestrator(agents, args.timeout).run(ctx, baseline)
+    try:
+        report = Orchestrator(agents, args.timeout, heartbeat=_stall_guard()).run(ctx, baseline)
+    finally:
+        _disarm()
     _save_results(args, report, ctx.root)
 
     blocking = [f for f in report.findings if f.severity >= args.min_severity]
@@ -80,7 +95,7 @@ def _cmd_run(args) -> int:
     from .. import __version__
     text = render(report, "json" if args.json else args.format, __version__)
     if args.output:
-        _write(args.output, text + "\n")
+        write_output(args.output, text + "\n", ctx.root)
     else:
         print(text)
     if report.failed:
@@ -101,11 +116,12 @@ def _cmd_dev(args) -> int:
     result = team.run(args.task)
     _say(f"{provider.calls} model call(s), {provider.input_tokens} tokens in, {provider.output_tokens} out")
     if args.patch:
-        _write(args.patch, result.patch)
+        write_output(args.patch, result.patch, team.root)
     if args.json:
         print(dump_json({**describe(result), "patch": result.patch}))
     elif not args.patch:
-        sys.stdout.write(result.patch)
+        safe = "\n".join(map(printable, result.patch.split("\n"))) if sys.stdout.isatty() else result.patch
+        sys.stdout.write(safe)
     if not result.approved:
         _say(f"NOT approved after {result.rounds} round(s):")
         for issue in result.issues:

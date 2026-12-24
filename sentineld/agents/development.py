@@ -253,8 +253,6 @@ def fix_python(source: SourceFile, allowed) -> Tuple[str, List[str], Set[str]]:
             continue
         if isinstance(n, ast.Call):
             _fix_call(n, aliases, allowed, ed, record)
-        elif isinstance(n, ast.Try):
-            _fix_bare_except(n, allowed, ed, record)
         elif isinstance(n, _FUNCTIONS) and allowed("DEV-MUTABLE-DEFAULT", n.lineno):
             _fix_defaults(n, source, ed, record)
     return ed.result(), reasons, rules
@@ -282,27 +280,6 @@ def _fix_call(call: ast.Call, aliases, allowed, ed: _Editor, record) -> None:
         _fix_yaml(call, aliases, ed, record)
     elif name in _REQUESTS and allowed("PY-TIMEOUT", call.lineno) and keyword(call, "timeout") is None:
         _fix_timeout(call, ed, record)
-
-
-def _fix_bare_except(statement: ast.Try, allowed, ed: _Editor, record) -> None:
-    handler = statement.handlers[-1] if statement.handlers else None      # a bare one is always last
-    if handler is None or handler.type is not None or not allowed("DEV-BARE-EXCEPT", handler.lineno):
-        return
-    # "except: cleanup(); raise" is right to catch everything.
-    # So is a forked child that must reach os._exit() whatever happens.
-    if any(isinstance(x, ast.Raise) or getattr(x, "attr", getattr(x, "id", "")) == "_exit"
-           for x in ast.walk(handler)):
-        return
-    # After "except Exception:" the bare one exists for the rest; rewriting it would make it dead code.
-    # After "except KeyboardInterrupt: raise" it is a deliberate catch-all, SystemExit included.
-    earlier = {n.id for h in statement.handlers[:-1] if h.type for n in ast.walk(h.type) if isinstance(n, ast.Name)}
-    if earlier & {"Exception", "BaseException", "KeyboardInterrupt", "SystemExit", "GeneratorExit"}:
-        return
-    start = ed.at(handler.lineno, handler.col_offset)
-    m = re.match(rb"except\s*:", ed.get(start, start + 40))
-    if m:
-        ed.replace(start, start + m.end(), "except Exception:")
-        record("DEV-BARE-EXCEPT", handler.lineno, "bare except -> except Exception")
 
 
 # Only PyYAML's own loaders: a project's subclass may add tags its files need.
@@ -356,6 +333,17 @@ def _first_line(statement: ast.stmt) -> int:
     return min(d.lineno for d in decorators) if decorators else statement.lineno
 
 
+def _tests_for_none(function, name: str) -> bool:
+    """True if None already means something here, so it cannot become the default."""
+    for n in ast.walk(function):
+        if isinstance(n, ast.Compare):
+            sides = [n.left, *n.comparators]
+            if any(isinstance(x, ast.Name) and x.id == name for x in sides) \
+                    and any(isinstance(x, ast.Constant) and x.value is None for x in sides):
+                return True
+    return False
+
+
 def _is_memo(function, name: str) -> bool:
     """True if the default works as memory between calls: the function both looks
     things up in it and adds to it. Merely appending is the usual mistake."""
@@ -373,6 +361,17 @@ def _is_memo(function, name: str) -> bool:
     return looks and writes
 
 
+def _can_default_to_none(function, arg: ast.arg, default: ast.expr, names: Set[str]) -> bool:
+    """Whether ``None`` plus a guard means the same, except for the sharing."""
+    if not _is_empty_container(default) or arg.annotation is not None:
+        return False                    # None would not fit the annotation
+    if arg.arg.startswith("_") or re.search(r"cache|memo", arg.arg, re.I) or _is_memo(function, arg.arg):
+        return False                    # shared between calls on purpose
+    if isinstance(default, ast.Call) and isinstance(default.func, ast.Name) and default.func.id in names:
+        return False                    # def f(list=list()): the name is hidden inside
+    return not _tests_for_none(function, arg.arg)
+
+
 def _fix_defaults(function, source: SourceFile, ed: _Editor, record) -> None:
     code = function.body[1:] if _is_docstring(function.body[0]) else function.body
     if not code:
@@ -384,12 +383,10 @@ def _fix_defaults(function, source: SourceFile, ed: _Editor, record) -> None:
         return
     pad, eol = indent.decode(), "\r\n" if source.lines[0].endswith("\r") else "\n"
     guards = ""
+    names = {n.arg for n in ast.walk(function) if isinstance(n, ast.arg)}
+    names |= {n.id for n in ast.walk(function) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     for arg, default in mutable_defaults(function):
-        if not _is_empty_container(default) or arg.annotation is not None:
-            continue                            # None would not fit the annotation
-        if arg.arg.startswith("_") or re.search(r"cache|memo", arg.arg, re.I):
-            continue                            # shared between calls on purpose
-        if _is_memo(function, arg.arg):
+        if not _can_default_to_none(function, arg, default, names):
             continue
         lo, hi = ed.span(default)
         guards += f"{pad}if {arg.arg} is None:{eol}{pad}    {arg.arg} = {ed.get(lo, hi).decode()}{eol}"
@@ -404,7 +401,8 @@ class FixerAgent(Agent):
     team = "dev"
     description = "Writes patches for problems with one mechanical, well-understood fix"
     after = ("python-security", "code-reviewer")
-    rules = ("PY-YAML", "PY-TIMEOUT", "DEV-BARE-EXCEPT", "DEV-MUTABLE-DEFAULT")
+    rules = ("PY-YAML", "PY-TIMEOUT", "DEV-MUTABLE-DEFAULT")
+    # Not DEV-BARE-EXCEPT: whether SystemExit should pass through is for a person to decide.
 
     def skip_reason(self, ctx):
         return None if ctx.python_files() else "no Python files"

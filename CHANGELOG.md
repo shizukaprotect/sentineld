@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.3.0
+
+Closes the main findings of an independent review of 1.2.2.
+
+### Security
+- `--patch`, `--output`, `--write-baseline` and snapshots no longer write through a
+  symbolic link planted in the scanned project.
+- Several patterns took quadratic time on one long line, which `--timeout` could not
+  stop. They are linear now, and a stalled run is ended by the system.
+- Code can no longer hide from the scan behind NUL bytes, UTF-16 or a declared encoding
+  such as UTF-7 (`PY-ENCODING`); links to code are mentioned.
+- `sentineld dev` withholds dotfiles, `secrets.*`, keys and the like by name, and may not
+  touch more files that run by themselves (`requirements.txt`, `Dockerfile`, ...).
+
+### Detection
+- Query parameters, form fields and JSON strings are scanned one by one. A quote in an
+  earlier field used to hide `admin'--` in a later one.
+- `scan_request` accepts bytes, as ASGI servers pass them.
+- Log lines with a space in the user name, and ISO 8601 times, are understood.
+
+### Added
+- `logs --follow` and `sentineld.live`: findings as they happen, bounded memory, rotation.
+- `--version`.
+
+### Changed
+- The fixer no longer rewrites `except:`, and leaves a mutable default alone where `None`
+  already has a meaning. Both could change what the code does.
+- A malformed result fails only the agent that returned it. Findings and notes come in
+  the same order on every run.
+
 ## 1.2.2
 - A command after an address, as in `127.0.0.1|id`, is MEDIUM again. Field lists such
   as `name|id` stay LOW.

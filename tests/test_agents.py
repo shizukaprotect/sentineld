@@ -313,7 +313,6 @@ def fixed(code):
     ("import yaml\nyaml.load(f)\n", "import yaml\nyaml.safe_load(f)\n"),
     ("import yaml as y\ny.load(f, Loader=y.Loader)\n", "import yaml as y\ny.load(f, Loader=y.SafeLoader)\n"),
     ("import requests\nrequests.get('ü', headers=h,)\n", "import requests\nrequests.get('ü', headers=h, timeout=30)\n"),
-    ("try:\n    a\nexcept:\n    b\n", "try:\n    a\nexcept Exception:\n    b\n"),
     ('def f(a, b=[], c=dict()):\n    """Doc."""\n    return b\n',
      'def f(a, b=None, c=None):\n    """Doc."""\n    if b is None:\n        b = []\n    if c is None:\n        c = dict()\n    return b\n'),
     ("def f(b=[]):\r\n    return b\r\n", "def f(b=None):\r\n    if b is None:\r\n        b = []\r\n    return b\r\n"),
@@ -323,7 +322,9 @@ def test_fixes(before, after):
 
 
 @pytest.mark.parametrize("code", [
-    "try:\n    a\nexcept:\n    b()\n    raise\n",         # catching everything is right here
+    "try:\n    a\nexcept:\n    b\n",                       # SystemExit would start to escape
+    "def f(a=[]):\n    if a is None:\n        return 1\n    return a\n",
+    "def f(list=list()):\n    return list\n",
     "def f(a: list = []):\n    return a\n",               # None would contradict the annotation
     "def f(a=[1]):\n    return a\n",
     "def f(a=[]): return a\n",

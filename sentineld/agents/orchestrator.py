@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
 
+from ..signatures import Severity
 from .base import Agent, AgentContext, AgentFinding, AgentOutput, Proposal
 from .code_security import find_secrets
 
@@ -55,6 +56,21 @@ def is_suppressed(finding: AgentFinding, ctx: AgentContext) -> bool:
     return m[1] is None or finding.rule in {r.strip() for r in m[1].split(",")}
 
 
+def _checked(output) -> AgentOutput:
+    """Reject a malformed result here, where it only fails the agent that made it."""
+    if output is None:
+        return AgentOutput()
+    if not isinstance(output, AgentOutput):
+        raise TypeError(f"run() must return AgentOutput, not {type(output).__name__}")
+    for f in output.findings:
+        if not isinstance(f, AgentFinding) or not isinstance(f.severity, Severity) or not isinstance(f.line, int) \
+                or not all(isinstance(t, str) for t in (f.rule, f.message, f.path, f.evidence, f.fix, f.cwe)):
+            raise TypeError(f"malformed finding: {f!r:.200}")
+    if not all(isinstance(p, Proposal) for p in output.proposals) or not all(isinstance(n, str) for n in output.notes):
+        raise TypeError("proposals must be Proposal objects and notes must be strings")
+    return output
+
+
 class Orchestrator:
     """Run agents in parallel, each one starting once its ``after`` set is done.
 
@@ -63,10 +79,12 @@ class Orchestrator:
     discarded, and it cannot keep the process alive because it is a daemon.
     """
 
-    def __init__(self, agents: Iterable[Agent], timeout: float = 600.0, max_workers: int = 8):
+    def __init__(self, agents: Iterable[Agent], timeout: float = 600.0, max_workers: int = 8,
+                 heartbeat: Callable[[], None] = lambda: None):
         self.agents = list(agents)
         self.timeout = timeout
         self.max_workers = max(1, max_workers)
+        self.heartbeat = heartbeat          # called about once a second while agents run
         names = [a.name for a in self.agents]
         doubled = [n for n, c in Counter(names).items() if c > 1]
         if doubled:
@@ -85,6 +103,7 @@ class Orchestrator:
 
     def run(self, ctx: AgentContext, baseline: Optional[Dict[str, int]] = None) -> TeamReport:
         report = TeamReport(root=str(ctx.root), notes=list(ctx.load_notes))
+        ctx.results = {}                    # results of an earlier run must not leak into this one
         pending = {a.name: a for a in self.agents}
         running: Dict[str, float] = {}          # agent name -> start time
         done: Dict[str, AgentRun] = {}
@@ -93,16 +112,17 @@ class Orchestrator:
         def work(agent: Agent) -> None:
             try:
                 reason = agent.skip_reason(ctx)
-                inbox.put((agent, reason, None if reason else agent.run(ctx), None))
+                inbox.put((agent, reason, None if reason else _checked(agent.run(ctx)), None))
             except BaseException as exc:   # one broken agent, even sys.exit(), must not stop the team
                 inbox.put((agent, None, None, exc))
 
         while pending or running:
+            self.heartbeat()
             self._start_ready(pending, running, done, work)
             limits = {n: self._limit(n, ctx) for n in running}
             wait = min(start + limits[n] for n, start in running.items()) - time.monotonic()
             try:
-                agent, reason, output, error = inbox.get(timeout=max(0.0, wait))
+                agent, reason, output, error = inbox.get(timeout=min(1.0, max(0.0, wait)))
             except queue.Empty:
                 self._expire(running, done, limits)
                 continue
@@ -115,7 +135,7 @@ class Orchestrator:
             elif reason:
                 entry.status, entry.detail = "skipped", reason
             else:
-                self._accept(agent, output or AgentOutput(), ctx, report, entry)
+                self._accept(agent, output, ctx, report, entry)
             done[agent.name] = entry
 
         report.runs = [done[a.name] for a in self.agents]
@@ -162,7 +182,6 @@ class Orchestrator:
         entry.findings = len(kept)
         ctx.results[agent.name] = output
         report.findings += kept
-        report.notes += [f"{agent.name}: {n}" for n in output.notes]
         if output.data:
             report.data[agent.name] = output.data
 
@@ -196,7 +215,12 @@ class Orchestrator:
         self._hide_secrets(ctx, report.findings)
         report.fingerprints = dict(Counter(f.fingerprint for f in report.findings))
         self._subtract_baseline(report, baseline or {})
-        report.findings.sort(key=lambda f: (-f.severity, f.path, f.line, f.rule))
+        report.findings.sort(key=lambda f: (-f.severity, f.path, f.line, f.rule, f.agent, f.message, f.evidence))
+        for a in self.agents:               # in a fixed order, not in the order they finished
+            output = ctx.results.get(a.name)
+            report.notes += [f"{a.name}: {n}" for n in output.notes] if output else []
+            if output and output.proposals and a.name not in ("fixer", "patch-reviewer", "test-runner"):
+                report.notes.append(f"{a.name}: its proposals were ignored; patch-reviewer only handles those of fixer")
         # Only what the last gate let through counts as approved. A gate that
         # was asked for but crashed or timed out approves nothing.
         testing = ctx.run_tests

@@ -96,6 +96,34 @@ sentineld sentry --ports 23,2323,3389 --host 0.0.0.0
 Add `--json` to any command for machine-readable output. Exit codes: 0 clean,
 1 findings at or above `--min-severity`, 2 error or incomplete scan.
 
+## Continuous monitoring
+
+```bash
+sentineld --min-severity MEDIUM logs /var/log/nginx/access.log --follow --json
+journalctl -fu nginx -o cat | sentineld logs - --follow
+```
+
+`--follow` starts at the end of the file, survives log rotation and reports each
+finding as soon as its line arrives. Without it, a log is read to the end first.
+Memory stays bounded: the 20,000 most recent addresses are remembered, an address
+starts afresh after 30 minutes of silence, and the same technique from the same
+address is repeated at most every 5 minutes. To run it as a service:
+
+```ini
+# /etc/systemd/system/sentineld.service
+[Service]
+ExecStart=/usr/local/bin/sentineld --min-severity MEDIUM logs /var/log/nginx/access.log --follow --json
+Restart=always
+DynamicUser=yes
+SupplementaryGroups=adm
+[Install]
+WantedBy=multi-user.target
+```
+
+In Python, use `sentineld.live.LiveAnalyzer` and `sentineld.live.follow`. Behind a
+proxy or CDN, have the web server log the real client address; `X-Forwarded-For` is
+not read.
+
 ## The agent team
 
 ```bash
@@ -120,7 +148,7 @@ sentineld agents run . --format sarif --output out.sarif # for code-scanning too
 | security | `responder` | Suggests a blocklist; never applies it, and holds back internal and `--allow-ip` addresses |
 | dev | `code-reviewer` | Complexity, bare except, mutable defaults, unused imports |
 | dev | `test-planner` | Public code that no test mentions |
-| dev | `fixer` | Patches for `yaml.load`, missing `requests` timeouts, bare except, mutable defaults |
+| dev | `fixer` | Patches for `yaml.load`, missing `requests` timeouts and mutable defaults |
 | dev | `patch-reviewer` | Rejects patches that do not parse, add a weakness or change the public API |
 | dev | `test-runner` | Runs pytest before and after; drops patches that break it (`--run-tests`) |
 
@@ -176,6 +204,10 @@ run only after the reviewer approved, so change those files yourself.
 - `--run-tests` executes the project's code. It works on a copy and passes
   on only harmless environment variables, but it is **not a sandbox**: do not use it
   on code you do not trust.
+  The code under test can also cheat: it can forge its own passing report or weaken a
+  test. Read a patch before you trust it.
+- One file that keeps the CPU busy for 30 s without a pause ends the whole run (POSIX);
+  the exit status is then neither 0, 1 nor 2.
 - Static analysis misses things and raises false alarms. A clean report is not
   proof of safety. Values are followed within one file only, and `correlator` matches by type, not by tracing a request.
 - Advisory matching needs exact versions and ignores pre-release suffixes.
@@ -185,7 +217,8 @@ run only after the reviewer approved, so change those files yourself.
 ## Integration ideas
 
 - **WSGI/ASGI middleware** — call `scan_request` on each request; log or block on `CRITICAL`.
-- **Log pipeline** — run `sentineld logs - --json` over streamed logs and ship findings to your SIEM.
+- **Log pipeline** — `sentineld logs access.log --follow --json` writes one JSON object per
+  finding, as it happens, for your SIEM. See [Continuous monitoring](#continuous-monitoring).
 - **Honeypot / blocklist** — feed `NetSentry` events into fail2ban or a firewall ipset.
 - **IR triage** — run `sentineld host --json` during incident response on a suspect box.
 

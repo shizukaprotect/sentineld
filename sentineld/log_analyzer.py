@@ -22,15 +22,16 @@ from __future__ import annotations
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Iterable, List, Optional
 
-from .signatures import Finding, Severity, scan_payload
+from .signatures import Finding, Severity, scan_payload, scan_target
 
 # Combined Log Format:
 # 127.0.0.1 - - [10/Oct/2026:13:55:36 +0300] "GET /x?y=1 HTTP/1.1" 200 1234 "ref" "ua"
 _COMBINED = re.compile(
-    r'(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<time>[^\]]+)\]\s+'
+    # The user name may hold spaces: clients choose it (HTTP Basic).
+    r'(?P<ip>\S+)\s+\S+\s+\S.{0,300}?\s\[(?P<time>[^\[\]]+)\]\s+(?=")'
     r'"(?P<request>(?:[^"\\]|\\.)*)"\s+'
     r'(?P<status>\d{3})\s+(?P<size>\S+)'
     r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)")?'
@@ -96,6 +97,18 @@ def _unescape(value: str) -> str:
     return _LOG_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], value)
 
 
+def _timestamp(text: str) -> Optional[datetime]:
+    try:
+        return datetime.strptime(text, _TIME_FMT)
+    except ValueError:
+        pass
+    try:                        # nginx $time_iso8601; Python 3.9 does not know "Z"
+        ts = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", text))
+    except ValueError:
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+
 def parse_line(line: str) -> Optional[LogEvent]:
     """Parse one Combined/Common log line into a :class:`LogEvent`, or None.
 
@@ -106,10 +119,7 @@ def parse_line(line: str) -> Optional[LogEvent]:
     if not m:
         return None
     gd = m.groupdict()
-    try:
-        ts = datetime.strptime(gd["time"], _TIME_FMT)
-    except (ValueError, KeyError):
-        ts = None
+    ts = _timestamp(gd["time"])
     try:
         size = int(gd["size"]) if gd["size"] not in ("-", None) else 0
     except ValueError:
@@ -148,11 +158,13 @@ class LogAnalyzer:
         burst_threshold: int = 100,
         enum_distinct_paths: int = 50,
         enum_404_threshold: int = 30,
+        max_paths: int = 10_000,
     ):
         self.burst_window = burst_window_seconds
         self.burst_threshold = burst_threshold
         self.enum_distinct_paths = enum_distinct_paths
         self.enum_404_threshold = enum_404_threshold
+        self.max_paths = max(max_paths, enum_distinct_paths)     # remembered per address
         self._state: dict[str, _IpState] = defaultdict(_IpState)
         self._emitted_burst: set[str] = set()
         self.findings: List[Finding] = []
@@ -176,7 +188,8 @@ class LogAnalyzer:
         new: List[Finding] = []
         st = self._state[ev.ip]
         st.total += 1
-        st.paths.add(ev.path.split("?", 1)[0])
+        if len(st.paths) < self.max_paths:
+            st.paths.add(ev.path.split("?", 1)[0])
         if ev.status == 404:
             st.status_404 += 1
 
@@ -206,7 +219,7 @@ class LogAnalyzer:
         for where, value in (("path", ev.path), ("referer", ev.referer), ("user-agent", ev.ua)):
             if not value or value == "-":
                 continue
-            for f in scan_payload(value, where=where):
+            for f in (scan_target if where == "path" else scan_payload)(value, where):
                 # Raw bytes in a malformed line are not evasion of anything.
                 if where == "path" and not ev.method and f.category == "evasion":
                     continue
@@ -240,21 +253,32 @@ class LogAnalyzer:
         for f in self.findings:
             unique.setdefault((f.category, f.technique, f.where, f.evidence, tuple(f.tags)), f)
         report = list(unique.values())
-        for ip, st in self._state.items():
-            if len(st.paths) >= self.enum_distinct_paths:
-                report.append(Finding(
-                    "recon", "path_enumeration", Severity.MEDIUM,
-                    f"{ip} touched {len(st.paths)} distinct paths — directory/endpoint enumeration.",
-                    where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
-                ))
-            if st.status_404 >= self.enum_404_threshold:
-                report.append(Finding(
-                    "recon", "fuzzing_404s", Severity.MEDIUM,
-                    f"{ip} produced {st.status_404} × 404 — brute-force/fuzzing pattern.",
-                    where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
-                ))
+        for ip in self._state:
+            report += self.aggregates(ip)
         report.sort(key=lambda f: f.severity, reverse=True)
         return report
+
+    def aggregates(self, ip: str) -> List[Finding]:
+        """What the requests of one address add up to so far."""
+        st, out = self._state.get(ip), []
+        if st and len(st.paths) >= self.enum_distinct_paths:
+            out.append(Finding(
+                "recon", "path_enumeration", Severity.MEDIUM,
+                f"{ip} touched {len(st.paths)} distinct paths — directory/endpoint enumeration.",
+                where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
+            ))
+        if st and st.status_404 >= self.enum_404_threshold:
+            out.append(Finding(
+                "recon", "fuzzing_404s", Severity.MEDIUM,
+                f"{ip} produced {st.status_404} × 404 — brute-force/fuzzing pattern.",
+                where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
+            ))
+        return out
+
+    def forget(self, ip: str) -> None:
+        """Drop everything remembered about an address."""
+        self._state.pop(ip, None)
+        self._emitted_burst.discard(ip)
 
     def top_offenders(self, n: int = 10) -> List[tuple[str, int]]:
         """Return the n IPs with the most attack-signature hits."""

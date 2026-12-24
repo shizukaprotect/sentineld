@@ -25,12 +25,37 @@ H, M, L, C = Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.CRITICAL
 # Configuration
 # --------------------------------------------------------------------------- #
 
-_PIPE_TO_SHELL = re.compile(r"\b(?:curl|wget)\b[^|;]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b")
-_UNTRUSTED_EXPR = re.compile(
-    r"\$\{\{[^}]*github\.(?:head_ref|event\.(?:issue|pull_request|comment|review|discussion|head_commit|pages|commits)"
-    r"[\w.*\[\]]*\.?(?:title|body|message|name|email|ref|label|default_branch)?)\s*\}\}")
+# These two walk the line piece by piece. As single patterns they took quadratic
+# time, and one long line in a scanned project could occupy the CPU for hours.
+_DOWNLOADER = re.compile(r"\b(?:curl|wget)\b")
+_SHELL = re.compile(r"\s*(?:sudo\s+)?(?:ba|z|da)?sh\b")
+_UNTRUSTED = re.compile(
+    r"github\.(?:head_ref|event\.(?:issue|pull_request|comment|review|discussion|head_commit|pages|commits)"
+    r"[\w.*\[\]]{0,200})\s*$")
+
+
+def _pipes_to_shell(line: str) -> bool:
+    """``curl ... | sh`` with no other command in between."""
+    parts = re.split(r"([|;])", line)
+    return any(parts[i] == "|" and _SHELL.match(parts[i + 1]) and _DOWNLOADER.search(parts[i - 1])
+               for i in range(1, len(parts), 2))
+
+
+def _pastes_untrusted(line: str) -> bool:
+    """``${{ ... github.event.issue.title }}``"""
+    pos = line.find("${{")
+    while pos >= 0:
+        end = line.find("}}", pos)
+        if end < 0:
+            return False
+        if _UNTRUSTED.search(line[max(pos, end - 400):end]):
+            return True
+        pos = line.find("${{", end)
+    return False
+
+
 _COMPOSE_RULES = [
-    ("CFG-PRIVILEGED", H, re.compile(r"^\s*-?\s*privileged:\s*true\b"), "Privileged container.",
+    ("CFG-PRIVILEGED", H, re.compile(r"^\s*(?:-\s*)?privileged:\s*true\b"), "Privileged container.",
      "Drop it and add only the capabilities needed.", "CWE-250"),
     ("CFG-DOCKER-SOCK", H, re.compile(r"/var/run/docker\.sock"), "The Docker socket gives root on the host.",
      "Remove the mount or use a filtering proxy.", "CWE-250"),
@@ -40,7 +65,7 @@ _COMPOSE_RULES = [
      "Set it to false.", "CWE-250"),
 ]
 _NGINX_RULES = [
-    ("CFG-OLD-TLS", H, re.compile(r"^\s*ssl_protocols\b[^;]*\b(?:SSLv[23]|TLSv1(?:\.1)?)(?=[\s;])"),
+    ("CFG-OLD-TLS", H, re.compile(r"^\s*ssl_protocols\b[^;]{0,300}\b(?:SSLv[23]|TLSv1(?:\.1)?)(?=[\s;])"),
      "Obsolete TLS version enabled.", "Use ssl_protocols TLSv1.2 TLSv1.3;", "CWE-326"),
     ("CFG-AUTOINDEX", M, re.compile(r"^\s*autoindex\s+on\b"), "Directory listing enabled.", "autoindex off;", "CWE-548"),
 ]
@@ -77,12 +102,12 @@ def _docker_instruction(source: SourceFile, number: int, line: str) -> Iterable[
     if op == "ADD" and re.search(r"\bhttps?://", line) and "--checksum" not in line:
         yield _at_line(source, "CFG-DOCKER-ADD", M, number, "ADD downloads a file without checking it.",
                        "Use ADD --checksum=sha256:... or verify in RUN.", "CWE-494")
-    elif op in ("ENV", "ARG") and re.search(r"(?i)(?:passw|secret|token|api_?key)\w*[= ]\s*[^\s$=]{4,}", line):
+    elif op in ("ENV", "ARG") and re.search(r"(?i)(?:passw|secret|token|api_?key)\w{0,60}[= ]\s*[^\s$=]{4,}", line):
         finding = _at_line(source, "CFG-DOCKER-SECRET", H, number, "Secret stored in an image layer.",
                            "Use RUN --mount=type=secret or runtime configuration.", "CWE-538")
         finding.evidence = f"{op} {re.split('[= ]', words[1])[0]}"      # never the value
         yield finding
-    if _PIPE_TO_SHELL.search(line):
+    if _pipes_to_shell(line):
         yield _at_line(source, "CFG-PIPE-SHELL", H, number, "Downloads a script and runs it unchecked.",
                        "Verify a checksum before running.", "CWE-494")
 
@@ -137,7 +162,7 @@ def _workflow(source: SourceFile) -> Iterable[AgentFinding]:
         m = re.match(r"^(\s*(?:-\s+)?)run:\s*(.*)$", line)
         if m:
             run_indent = len(m[1])
-        if run_indent is not None and _UNTRUSTED_EXPR.search(line):
+        if run_indent is not None and _pastes_untrusted(line):
             yield hit("CI-INJECTION", C, number, "Attacker-controlled text is pasted into a shell script.",
                       "Pass it through env: and quote the variable.", "CWE-94")
         if risky_trigger and re.search(r"\bref:.*github\.(?:event\.pull_request\.head|head_ref)", line):

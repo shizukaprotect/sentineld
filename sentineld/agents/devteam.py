@@ -34,7 +34,9 @@ MAX_LISTED_FILES = 2_000
 _PROTECTED = frozenset({
     "jenkinsfile", "makefile", "gnumakefile", "justfile", "rakefile", "claude.md", "agents.md", "gemini.md",
     "setup.py", "setup.cfg", "pyproject.toml", "tox.ini", "pytest.ini", "pytest.toml", "noxfile.py", "conftest.py",
-    "sitecustomize.py", "usercustomize.py", "package.json", "composer.json", "binding.gyp", "azure-pipelines.yml",
+    "requirements.txt", "dockerfile", "containerfile", "gemfile", "vagrantfile", "build.rs", "cargo.toml", "go.mod",
+    "bitbucket-pipelines.yml", "webpack.config.js", "vite.config.js", "vite.config.ts", "gulpfile.js", "gruntfile.js",
+    "docker-compose.yml", "compose.yml", "compose.yaml", "sitecustomize.py", "usercustomize.py", "package.json", "composer.json", "binding.gyp", "azure-pipelines.yml",
 })
 
 
@@ -69,6 +71,14 @@ SYSTEM = {
 }
 
 
+def _may_hold_secrets(path: str) -> bool:
+    """By name, for what no pattern recognises: .npmrc, .netrc, secrets.yml, kubeconfig ..."""
+    name = path.rsplit("/", 1)[-1].lower()
+    return ((name.startswith(".") and name not in (".gitignore", ".gitattributes", ".editorconfig", ".dockerignore"))
+            or name.endswith((".pem", ".key", ".p12", ".pfx", ".kdbx", ".tfvars", ".tfstate"))
+            or re.match(r"(?:secrets?|credentials?|kubeconfig|id_[a-z0-9]+)(?:\.(?!py$|js$|ts$)|$)", name) is not None)
+
+
 def _texts(value: Any) -> List[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
@@ -98,7 +108,7 @@ class DevTeam:
         self.run_tests = run_tests
         self.test_timeout = test_timeout
         self.log = log
-        self.withheld = sorted(f.path for f in self.ctx.files if f.name.startswith(".env") or find_secrets(f))
+        self.withheld = sorted(f.path for f in self.ctx.files if _may_hold_secrets(f.path) or find_secrets(f))
         self.original = {f.path: f.text for f in self.ctx.files if f.editable and f.path not in self.withheld}
         self.current = dict(self.original)
 

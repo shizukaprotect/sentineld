@@ -20,6 +20,8 @@ SKIP_DIRS = frozenset({
     ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "build", "dist", "vendor",
     ".idea", ".vscode", "site-packages",
 })
+CODE_SUFFIXES = (".py", ".pyw", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte",
+                 ".php", ".phtml", ".inc", ".sh", ".bash")
 
 
 @dataclass
@@ -163,6 +165,8 @@ def _worth_scanning(folder: Path, virtualenvs: List[str]) -> bool:
 
 
 def _decode(rel: str, raw: bytes) -> SourceFile:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return SourceFile(rel, raw.decode("utf-16", "replace"), editable=False)
     bom = raw.startswith(b"\xef\xbb\xbf")
     body = raw[3:] if bom else raw
     try:
@@ -190,7 +194,7 @@ def load_tree(root: Path) -> Tuple[List[SourceFile], List[str]]:
     oversized: List[str] = []
     virtualenvs: List[str] = []
     denied: List[OSError] = []
-    unreadable = 0
+    unreadable = links = 0
     for folder, dirs, names in os.walk(root, followlinks=False, onerror=denied.append):
         here = Path(folder)
         dirs[:] = sorted(d for d in dirs if _worth_scanning(here / d, virtualenvs))
@@ -198,20 +202,26 @@ def load_tree(root: Path) -> Tuple[List[SourceFile], List[str]]:
             full = here / name
             rel = full.relative_to(root).as_posix()
             try:
-                if full.is_symlink() or not full.is_file():
+                if full.is_symlink():
+                    links += rel.endswith(CODE_SUFFIXES)
+                    continue
+                if not full.is_file():
                     continue
                 with open(full, "rb") as fh:
                     raw = fh.read(MAX_FILE_BYTES + 1)
             except OSError:
                 unreadable += 1
                 continue
-            if b"\0" in raw[:8192]:
-                continue            # binary
+            if b"\0" in raw[:8192] and not rel.endswith(CODE_SUFFIXES) and not raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                continue            # binary; a NUL byte does not stop Node or PHP from running code
             if len(raw) > MAX_FILE_BYTES:
                 oversized.append(rel)
                 continue
             files.append(_decode(rel, raw))
-    return files, _load_notes(oversized, unreadable + len(denied), virtualenvs)
+    notes = _load_notes(oversized, unreadable + len(denied), virtualenvs)
+    if links:
+        notes.append(f"{links} symbolic link(s) to code were not followed")
+    return files, notes
 
 
 @dataclass
