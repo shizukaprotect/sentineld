@@ -7,10 +7,11 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterator, List, Optional, Set
+from typing import Callable, Dict, Iterator, List, Optional
 
 from ..signatures import Severity
 from .base import Agent, AgentContext, AgentFinding, AgentOutput, SourceFile
+from .polyglot import PolyglotSecurityAgent  # noqa: F401  (part of this module's interface)
 
 H, M, L, C = Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.CRITICAL
 
@@ -430,64 +431,3 @@ class PythonSecurityAgent(Agent):
 
     def run(self, ctx: AgentContext) -> AgentOutput:
         return AgentOutput([f for s in ctx.python_files() for f in scan_python(s)])
-
-
-# --------------------------------------------------------------------------- #
-# Other languages (line patterns, so shallower than the Python agent)
-# --------------------------------------------------------------------------- #
-
-_JS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte")
-_PHP_INPUT = r"\$_(?:GET|POST|REQUEST|COOKIE)\b"
-_LINE_RULES = [
-    (_JS, "JS-EVAL", H, re.compile(r"(?<![\w.])(?:eval\s*\(\s*[^\s\"'`)]|new\s+Function\s*\()"),
-     "Dynamic code execution.", "Parse data with JSON.parse; dispatch through an object.", "CWE-95"),
-    (_JS, "JS-HTML", M, re.compile(r"\.(?:innerHTML|outerHTML)\s*\+?=\s*(?![=\s]|[\"'][^\"']*[\"']\s*;?\s*$)|\bdocument\.write\s*\(|dangerouslySetInnerHTML"),
-     "HTML written without escaping.", "Use textContent, or sanitise first.", "CWE-79"),
-    (_JS, "JS-SHELL", H, re.compile(r"\bexec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|[\"'][^\"']*[\"']\s*\+)"),
-     "Shell command built from variables.", "Use execFile/spawn with an argument array.", "CWE-78"),
-    (_JS, "JS-SQLI", H, re.compile(r"(?i)\b(?:query|execute|raw)\s*\(\s*(?:`\s*(?:select|insert|update|delete)\b[^`]*\$\{|[\"']\s*(?:select|insert|update|delete)\b[^\"']*[\"']\s*\+)"),
-     "SQL statement assembled from variables.", "Use bound parameters.", "CWE-89"),
-    (_JS, "JS-TLS", H, re.compile(r"rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\W+0"),
-     "TLS certificate verification is turned off.", "Trust a specific CA instead.", "CWE-295"),
-    ((".php",), "PHP-EXEC", C, re.compile(r"\b(?:eval|system|exec|shell_exec|passthru|popen|proc_open|assert)\s*\([^;]*" + _PHP_INPUT),
-     "Request input reaches code or command execution.", "Never pass request input to these functions.", "CWE-78"),
-    ((".php",), "PHP-INCLUDE", C, re.compile(r"\b(?:include|require)(?:_once)?\b[^;]*" + _PHP_INPUT),
-     "Request input selects an included file.", "Map input to a fixed list of files.", "CWE-98"),
-    ((".php",), "PHP-UNSERIALIZE", H, re.compile(r"\bunserialize\s*\([^;]*" + _PHP_INPUT),
-     "Request input is unserialised.", "Use json_decode.", "CWE-502"),
-    ((".php",), "PHP-SQLI", H, re.compile(r"(?i)(?:select|insert|update|delete)\b[^;]*" + _PHP_INPUT),
-     "Request input placed in an SQL string.", "Use prepared statements.", "CWE-89"),
-    ((".sh", ".bash", ".zsh"), "SH-PIPE", H, re.compile(r"\b(?:curl|wget)\b[^|;]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b"),
-     "Downloads a script and runs it unchecked.", "Download, verify a checksum, then run.", "CWE-494"),
-    ((".sh", ".bash", ".zsh"), "SH-CHMOD", M, re.compile(r"\bchmod\s+(?:-R\s+)?0?777\b"),
-     "World-writable permissions.", "Grant the narrowest mode that works.", "CWE-732"),
-]
-_COMMENT = re.compile(r"^\s*(?://|\*|/\*|#(?!!))")
-
-
-class PolyglotSecurityAgent(Agent):
-    name = "polyglot-security"
-    team = "security"
-    description = "JavaScript/TypeScript, PHP and shell: high-signal line patterns"
-    _suffixes = tuple({s for r in _LINE_RULES for s in r[0]})
-
-    def _targets(self, ctx: AgentContext) -> List[SourceFile]:
-        return [f for f in ctx.files if f.path.endswith(self._suffixes) and ".min." not in f.name]
-
-    def skip_reason(self, ctx):
-        return None if self._targets(ctx) else "no JavaScript, PHP or shell files"
-
-    def run(self, ctx: AgentContext) -> AgentOutput:
-        out: List[AgentFinding] = []
-        for source in self._targets(ctx):
-            rules = [r for r in _LINE_RULES if source.path.endswith(r[0])]
-            for number, line in enumerate(source.lines, 1):
-                if len(line) > 2000 or _COMMENT.match(line):
-                    continue
-                seen: Set[str] = set()
-                for _, rule, sev, rx, message, fix, cwe in rules:
-                    if rule not in seen and rx.search(line):
-                        seen.add(rule)
-                        out.append(AgentFinding(rule, sev, message, source.path, number,
-                                                line.strip()[:160], fix, cwe))
-        return AgentOutput(out)
