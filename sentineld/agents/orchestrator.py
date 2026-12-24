@@ -166,28 +166,36 @@ class Orchestrator:
         if output.data:
             report.data[agent.name] = output.data
 
-    def _finish(self, ctx, report, baseline) -> None:
-        # Other agents quote source lines; drop the quote where it holds a secret.
-        # Looked up here because the secrets agent may be off or its finding ignored.
+    @staticmethod
+    def _hide_secrets(ctx: AgentContext, findings: List[AgentFinding]) -> None:
+        """Agents quote source lines; drop the quote where it holds a secret.
+        Looked up here because the secrets agent may be off or its finding ignored."""
         secret: Dict[str, set] = {}
-        for f in report.findings:
+        for f in findings:
             source = ctx.file(f.path) if f.line and not f.rule.startswith("SEC-") else None
-            if source:
-                if f.path not in secret:
-                    secret[f.path] = {s.line for s in find_secrets(source)}
-                if f.line in secret[f.path]:
-                    f.evidence = "(line contains a secret)"
+            if not source:
+                continue
+            if f.path not in secret:
+                secret[f.path] = {s.line for s in find_secrets(source)}
+            if f.line in secret[f.path]:
+                f.evidence = "(line contains a secret)"
+
+    @staticmethod
+    def _subtract_baseline(report: TeamReport, baseline: Dict[str, int]) -> None:
+        budget = Counter(baseline)
+        fresh = []
+        for f in report.findings:
+            if budget[f.fingerprint] > 0:
+                budget[f.fingerprint] -= 1
+                report.baselined += 1
+            else:
+                fresh.append(f)
+        report.findings = fresh
+
+    def _finish(self, ctx: AgentContext, report: TeamReport, baseline: Optional[Dict[str, int]]) -> None:
+        self._hide_secrets(ctx, report.findings)
         report.fingerprints = dict(Counter(f.fingerprint for f in report.findings))
-        if baseline:
-            budget = Counter(baseline)
-            fresh = []
-            for f in report.findings:
-                if budget[f.fingerprint] > 0:
-                    budget[f.fingerprint] -= 1
-                    report.baselined += 1
-                else:
-                    fresh.append(f)
-            report.findings = fresh
+        self._subtract_baseline(report, baseline or {})
         report.findings.sort(key=lambda f: (-f.severity, f.path, f.line, f.rule))
         # Only what the last gate let through counts as approved. A gate that
         # was asked for but crashed or timed out approves nothing.

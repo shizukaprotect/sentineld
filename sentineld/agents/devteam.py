@@ -145,22 +145,32 @@ class DevTeam:
                 continue
             path, old, new = map(str, fields)
             problem = self._path_problem(path, tests_only)
-            if not problem and not old:
-                if path in state:
-                    problem = "already exists; give the text to replace in 'old'"
-                else:
-                    state[path] = new
-            elif not problem:
-                count = state[path].count(old) if path in state else 0
-                if count != 1:
-                    problem = f"'old' occurs {count} times in the file; it must occur once"
-                else:
-                    state[path] = state[path].replace(old, new)
+            if not problem:
+                problem = self._edit(state, path, old, new)
             if problem:
                 problems.append(f"{path}: {problem}")
         if not problems:
             self.current = state
         return problems
+
+    @staticmethod
+    def _edit(state: Dict[str, str], path: str, old: str, new: str) -> str:
+        if not old:
+            if path in state:
+                return "already exists; give the text to replace in 'old'"
+            state[path] = new
+            return ""
+        count = state[path].count(old) if path in state else 0
+        if count != 1:
+            return f"'old' occurs {count} times in the file; it must occur once"
+        state[path] = state[path].replace(old, new)
+        return ""
+
+    def _is_protected(self, path: str) -> bool:
+        # Case-insensitive, since some file systems are.
+        return (path in self.withheld or path.lower().endswith((".pth", ".gyp"))
+                or any(p.lower() in _PROTECTED or p.startswith(".") or p.lower() in SKIP_DIRS
+                       for p in path.split("/")))
 
     def _path_problem(self, path: str, tests_only: bool) -> str:
         try:
@@ -168,11 +178,9 @@ class DevTeam:
         except UnsafePath as exc:
             return str(exc)
         parts = path.split("/")
-        # Case-insensitive, since some file systems are.
         if "" in parts or "." in parts:
             return "not a normalised path"
-        if (any(p.lower() in _PROTECTED or p.startswith(".") or p in SKIP_DIRS for p in parts)
-                or path.lower().endswith((".pth", ".gyp")) or path in self.withheld):
+        if self._is_protected(path):
             return "protected file; a person has to change this one"
         if path not in self.original and self._shadows(parts):
             return "would replace an installed module of the same name"

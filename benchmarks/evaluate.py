@@ -139,7 +139,7 @@ def render(name: str, r: dict, show_errors: bool = False) -> str:
     return "\n".join(out)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def _parse(argv: Optional[List[str]]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m benchmarks.evaluate", description="Measure detection quality.")
     p.add_argument("--split", choices=["dev", "holdout", "all"], default="all")
     p.add_argument("--mode", choices=["value", "query", "both"], default="both")
@@ -157,13 +157,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.label *= len(args.external) or 1
     if len(args.label) != len(args.external) and (args.external or args.label):
         p.error("--external and --label must be given in pairs")
+    return args
 
+
+def _load_sets(args: argparse.Namespace) -> list:
+    if args.external:
+        return [(path, load_external(path, label, args.limit)) for path, label in zip(args.external, args.label)]
+    return [(s, load_corpus(s)) for s in ("dev", "holdout") if args.split in ("all", s)]
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = _parse(argv)
     try:
-        if args.external:
-            sets = [(path, load_external(path, label, args.limit))
-                    for path, label in zip(args.external, args.label)]
-        else:
-            sets = [(s, load_corpus(s)) for s in ("dev", "holdout") if args.split in ("all", s)]
+        sets = _load_sets(args)
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

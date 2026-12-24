@@ -236,6 +236,25 @@ _BAD_UTF8 = re.compile(r"%(?:25)*(?:c[01]%(?:25)*(?:1c|2[ef]|5[ce]|a[ef]|[89g-z]
 _SPLITTING_COMMENT = re.compile(r"\w/\*[^*]{0,40}\*/\w")
 
 
+def _scan_comments(raw: str, where: str, hides_attack: bool) -> List[Finding]:
+    if "/*!" in raw:
+        return [Finding(
+            # Minified scripts and styles keep their licence in /*! ... */ too.
+            "evasion", "versioned_sql_comment",
+            Severity.HIGH if hides_attack or re.search(r"/\*!\d{5}", raw) else Severity.LOW,
+            "MySQL versioned comment /*!...*/ used to smuggle keywords past filters.",
+            where, raw[:120], tags=["waf-bypass", "sqli"],
+        )]
+    if 0 <= raw.find("/*") <= raw.rfind("*/") - 2:
+        return [Finding(
+            "evasion", "inline_sql_comment",
+            Severity.MEDIUM if hides_attack or _SPLITTING_COMMENT.search(raw) else Severity.LOW,
+            "Inline /* */ comment used to break up keywords.",
+            where, raw[:120], tags=["waf-bypass", "sqli"],
+        )]
+    return []
+
+
 def _scan_evasion(raw: str, where: str, hides_attack: bool) -> List[Finding]:
     """``hides_attack``: an attack signature matched once the value was decoded."""
     out: List[Finding] = []
@@ -249,21 +268,7 @@ def _scan_evasion(raw: str, where: str, hides_attack: bool) -> List[Finding]:
             where, raw[:120], tags=["waf-bypass"],
         ))
 
-    if "/*!" in raw:
-        out.append(Finding(
-            # Minified scripts and styles keep their licence in /*! ... */ too.
-            "evasion", "versioned_sql_comment",
-            Severity.HIGH if hides_attack or re.search(r"/\*!\d{5}", raw) else Severity.LOW,
-            "MySQL versioned comment /*!...*/ used to smuggle keywords past filters.",
-            where, raw[:120], tags=["waf-bypass", "sqli"],
-        ))
-    elif 0 <= raw.find("/*") <= raw.rfind("*/") - 2:
-        out.append(Finding(
-            "evasion", "inline_sql_comment",
-            Severity.MEDIUM if hides_attack or _SPLITTING_COMMENT.search(raw) else Severity.LOW,
-            "Inline /* */ comment used to break up keywords.",
-            where, raw[:120], tags=["waf-bypass", "sqli"],
-        ))
+    out += _scan_comments(raw, where, hides_attack)
 
     if _BAD_UTF8.search(raw):
         out.append(Finding(
