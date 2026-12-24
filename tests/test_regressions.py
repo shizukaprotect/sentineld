@@ -49,7 +49,20 @@ def test_comment_evasion(payload):
     assert "union_select" in techniques(scan_payload(payload))
 
 
-@pytest.mark.parametrize("unit", ["{{", "${", "/* ", "/*!", " ", "<svg ", "<img ", "on", "%25", "$("])
+@pytest.mark.parametrize("unit", [
+    "{{", "${", "/* ", "/*!", " ", "<svg ", "<img ", "on", "%25", "$(",
+    # decoding
+    "&#", "&lt;", "\\u003c", "\\x", "%c0%ae", "%e0%80", "%u", "%", "a/*", "\uff0e",
+    # sqli, nosql, ldap
+    "'", "' ", "or ", "or 1", "or 'a'", "or a=a ", "|| '", "union(", "union select a", "; insert into ", "; update a ",
+    "(select a ", "select ", "chr(1)", "cast(", "1 order by 1,", "group by a ", "' --", "[$", ",$in", "*)(", "(|(a", ")(",
+    # xss, xxe
+    "<", "<a ", "<script ", "' a=b ", " onerror=a", "java script:", "data:text/html", "style=", "';", "<!doctype a ", "<!entity",
+    # cmdi, crlf
+    ";", ";cat ", "; echo ", "|id", "`", "=`id ", "(`echo ", "$(echo ", "$((1", "() {", "\n", "\r\n", "a\n",
+    # traversal, ssti, ssrf, jndi
+    ".", "..", "../", ".../.", "/", "\\", "0x2f", "/etc/", "=/etc/a", "file:/", "{{a", "{{1", "@(", "<%=", "#{1", "://a.", "://127.", "${env:a",
+])
 def test_hostile_input_cannot_stall_the_scanner(unit):
     start = time.perf_counter()
     scan_payload(unit * (100_000 // len(unit)))

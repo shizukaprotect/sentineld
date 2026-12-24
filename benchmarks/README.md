@@ -1,0 +1,128 @@
+# Detection benchmark
+
+```bash
+python -m benchmarks.evaluate                         # bundled corpus: dev and holdout
+python -m benchmarks.evaluate --split dev --errors    # list misses and false positives
+python -m benchmarks.evaluate --json                  # machine-readable
+python -m benchmarks.evaluate --external list.txt --label sqli --limit 5000
+```
+
+`--external PATH --label CLASS` scores a local file with one value per line
+(repeatable). `CLASS` is an attack class or `benign`. Values are only passed to
+the detector as strings; nothing in them is run.
+
+## Method
+
+- **recall**: an attack value raises any finding at `MEDIUM` or above (`--threshold`).
+- **classified**: one of those findings has the labelled class.
+- **false positive**: a benign value does the same. Also counted at `HIGH` and above, and at any severity.
+- **value** mode scans the bare string; **query** mode form-encodes it into a request, as a log shows it.
+
+`corpus/*.jsonl` holds 565 short values written for this project: 307 attacks in 11
+classes and 258 benign ones chosen to be hard (Turkish and other languages, SQL
+and JavaScript tutorial titles, code, nested redirect URLs, cookies, user agents).
+A hash of the value decides the split, 60% `dev` and 40% `holdout`.
+
+Order of work: the corpus was written and the baseline recorded; signatures were
+tuned on `dev` and on half of the public lists; then the engine was frozen and the
+holdout and all other sets were scored once. Nothing was changed after that.
+
+## Results
+
+1.1.0 before and after the change, value mode, threshold `MEDIUM`.
+
+| Bundled corpus | n | recall | classified |
+|---|---:|---:|---:|
+| dev attacks | 183 | 45.9% → 98.4% | 43.2% → 97.8% |
+| **holdout attacks** | 124 | 34.7% → **95.2%** | 33.9% → 95.2% |
+
+| Benign | n | false positives | at `HIGH`+ | any severity |
+|---|---:|---:|---:|---:|
+| dev | 155 | 14.8% → 0% | 10.3% → 0% | 19.4% → 11.6% |
+| **holdout** | 103 | 11.7% → **1.0%** | 8.7% → 1.0% | 23.3% → 20.4% |
+
+Public lists, not written by us. "test" is the half (split by hash) that was not
+looked at during tuning; "unseen" sets were not looked at in any part.
+
+| Attack list | n | recall | classified |
+|---|---:|---:|---:|
+| SQLi, test | 941 | 57.4% → 83.5% | 56.8% → 82.0% |
+| XSS, test | 4000 | 29.6% → 90.0% | 29.0% → 89.7% |
+| Command injection, test | 4000 | 95.9% → 98.5% | 95.5% → 98.3% |
+| Traversal and file inclusion, test | 4000 | 52.4% → 86.0% | 34.1% → 70.8% |
+| SSTI, test | 60 | 96.7% → 90.0% | 95.0% → 88.3% |
+| XXE, test | 52 | 34.6% → 59.6% | 0% → 50.0% |
+| LDAP, test | 16 | 6.2% → 37.5% | 0% → 25.0% |
+| NoSQL, test | 13 | 15.4% → 69.2% | 0% → 53.8% |
+| HttpParams SQLi, unseen | 10852 | 43.5% → 93.6% | 43.5% → 93.6% |
+| HttpParams XSS, unseen | 532 | 64.8% → 70.9% | 62.8% → 70.9% |
+| HttpParams command injection, unseen | 89 | 27.0% → 70.8% | 22.5% → 67.4% |
+| HttpParams traversal, unseen | 290 | 29.7% → 50.7% | 29.7% → 50.7% |
+| Fwaf bad queries, unseen, mixed | 10000 | 55.9% → 56.3% | no class given |
+
+| Benign list | n | false positives | at `HIGH`+ | any severity |
+|---|---:|---:|---:|---:|
+| HttpParams benign values, unseen | 19304 | 0% → 0% | 0% → 0% | 0% → 0% |
+| Browser user agents, test | 10000 | 0.24% → 0% | 0.24% → 0% | 0.35% → 0.11% |
+| MDN tutorials, text paragraphs, unseen | 5000 | 10.62% → 0.02% | 10.02% → 0.02% | 13.1% → 3.3% |
+| MDN tutorials, with code, unseen | 5000 | 21.08% → 0.62% | 10.76% → 0.62% | 22.6% → 14.4% |
+| Turkish JavaScript tutorial, text, unseen | 5000 | 20.66% → 0.08% | 20.60% → 0.08% | 22.5% → 4.2% |
+| Turkish JavaScript tutorial, with code, unseen | 5000 | 20.30% → 1.36% | 19.00% → 1.36% | 22.0% → 6.8% |
+| Fwaf "good" queries, test | 20000 | 0.11% → 0.18% | 0.11% → 0.16% | 0.14% → 1.7% |
+
+The last row went up because that list contains scanner traffic (`union select`,
+`|ping -n 1`, `|id|`, `/.svn/entries`). Read by hand, the flagged values all looked
+like probes, so it is not a clean measure of false positives.
+
+**Speed.** On the bundled holdout about 47,000 → 16,000 values per second on one
+core of a shared two-core machine, so roughly three times slower. Timings on that
+machine vary by tens of percent. 100 KB of a repeated hostile fragment took under
+0.3 s for every fragment and combination tried.
+
+## Read these numbers with care
+
+- The same author wrote the bundled corpus and the signatures. The holdout was not
+  used for tuning, but it is not independent. Prefer the "unseen" rows.
+- The public attack lists are noisy: single characters, comments, bare words such
+  as `id`, plain file names, and values damaged by escaping. 100% is neither
+  possible nor desirable, and many lines are near-duplicates.
+- The tuning and test halves of a list come from the same source, so the test half
+  overstates how well the engine handles something new.
+- There is no real production traffic here. Measure your own before blocking.
+
+## Known weaknesses
+
+- **Raw markup and code.** `<script>…</script>` or `onclick="…"` in a tutorial looks
+  the same as an attack and is flagged at `HIGH`. Exempt fields meant to hold code.
+- **Quoting an attack.** "What does ' OR 1=1 mean" is flagged.
+- **Plain internal URLs.** `http://localhost/admin` and private addresses are only
+  `LOW`, because development callbacks look identical.
+- **Bare commands.** `id` or `ping -i 30 host` with no shell separator, quote-split
+  names (`c'a't`), and `; ps aux` are missed.
+- **SQL.** `generate_series` and heavy-query delays, `make_set`, `iif`, and stacked
+  `begin … end` are missed, as are single probe characters such as `'`.
+- **Single `../`**, unusual absolute paths, doubled-percent encodings (`%%32%%66`) and
+  base64-wrapped payloads are missed.
+- **Remote file inclusion** and browser-specific historical XSS are not covered.
+- **SSTI recall fell** on the public list: a bare `{{ x }}` is now `LOW`, since
+  templates and mail-merge text use it.
+- `LOW` findings still appear on ordinary text with code; filter at `MEDIUM` for alerts.
+
+## Sources
+
+Not included here; clone them and pass the files to `--external`.
+
+| Repository | Commit | Used for |
+|---|---|---|
+| swisskyrepo/PayloadsAllTheThings | `22a2a5f0` | attack lists (`Intruder` folders) |
+| danielmiessler/SecLists | `66bc23da` | attack lists (`Fuzzing`), user agents |
+| Morzeux/HttpParamsDataset | `926670a7` | labelled parameter values |
+| faizann24/Fwaf-Machine-Learning-driven-Web-Application-Firewall | `9c92866c` | good and bad queries |
+| mdn/content | `b7f09303` | tutorial paragraphs |
+| javascript-tutorial/tr.javascript.info | `8e8241cb` | Turkish tutorial paragraphs |
+| getify/You-Dont-Know-JS | `7a83c851` | benign tuning text (0.08% false positives after, 21.36% before; n=5000) |
+
+Lists were de-duplicated, merged per class and randomly sampled down to the sizes
+shown. Markdown was split into paragraphs of more than 20 characters with line
+breaks replaced by spaces; "text" rows drop paragraphs containing `<`, `>`, `{`, `}`,
+`$(` or a code fence.
