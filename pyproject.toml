@@ -23,6 +23,7 @@ dependencies = []
 [project.optional-dependencies]
 host = ["psutil>=5.9"]        # richer process/port enumeration
 dev = ["pytest>=7.0"]
+lint = ["ruff>=0.6", "mypy>=1.11"]
 
 [project.scripts]
 sentineld = "sentineld.cli:main"
@@ -35,3 +36,12 @@ packages = ["sentineld", "sentineld.agents"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B"]
+
+[tool.mypy]
+ignore_missing_imports = true
