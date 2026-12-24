@@ -3,9 +3,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
+from sentineld import NetSentry, Severity, scan_host, scan_payload
 from sentineld.agents import (Agent, AgentContext, AgentOutput, ClaudeProvider, DevTeam, LLMError, Orchestrator,
                               Proposal, run_team, select_agents, unified_diff, write_proposals)
 from sentineld.agents.base import SourceFile
@@ -13,6 +15,7 @@ from sentineld.agents.development import fix_python, review_change, run_pytest
 from sentineld.agents.patching import UnsafePath
 from sentineld.agents.reporting import as_markdown, dump_json, render
 from sentineld.cli import main
+from sentineld.log_analyzer import parse_line
 from tests.test_devteam import CODE, PLAN, SECRET, TESTS, YES, Scripted, project  # noqa: F401
 
 
@@ -246,3 +249,99 @@ def test_dev_team_is_all_or_none_of_the_gates(tmp_path):
     (tmp_path / "a.py").write_text("import yaml\nyaml.load(x)\n")
     ctx = AgentContext.for_path(tmp_path)
     assert Orchestrator(select_agents(names=["fixer"])).run(ctx).proposals == []
+
+
+# -- second review ----------------------------------------------------------------- #
+
+def test_endless_html_entity_does_not_crash():
+    assert scan_payload("&#" + "1" * 5000) == [] and scan_payload("&#x" + "f" * 5000) == []
+    assert scan_payload("&#0000060;script>")
+
+
+@pytest.mark.parametrize("value", ["?prop=info|id", "?q=dog+%26+cat", "?x=&dir", "?q=order+by+3", "Selam\ncc: ali@example.com"])
+def test_ambiguous_values_do_not_raise_the_alarm(value):
+    assert all(f.severity <= Severity.MEDIUM for f in scan_payload(value))
+    if "|" not in value:
+        assert all(f.severity < Severity.MEDIUM for f in scan_payload(value))
+
+
+def test_request_line_with_many_spaces_is_fast():
+    start = time.process_time()
+    ev = parse_line('1.1.1.1 - - [24/Dec/2026:10:00:01 +0300] "GET a' + " " * 100_000 + 'b" 200 1')
+    assert ev.path.startswith("a ") and time.process_time() - start < 1
+
+
+@pytest.mark.parametrize("code", [
+    "def seen(p, m={}):\n    if p in m:\n        return True\n    m[p] = True\n",
+    "try:\n    a\nexcept KeyboardInterrupt:\n    raise\nexcept:\n    b\n",
+    "import os\ntry:\n    a\nexcept:\n    os._exit(1)\n",
+    'import requests\nx = f"""\nab {requests.get(u)} hello world\n"""\n',
+])
+def test_fixer_keeps_deliberate_code(code):
+    assert fixed(code) == code
+
+
+def test_scrub_replaces_whole_words(project):  # noqa: F811
+    (project / ".env").write_text("ENV='prod'\nPASSWORD='prod-9f8a7c6b5d'\n")
+    assert "9f8a" not in DevTeam(project, Scripted())._scrub("got prod-9f8a7c6b5d")
+
+
+def test_tests_import_the_copy_not_the_original(tmp_path, monkeypatch):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/thing.py").write_text("V = 1\n")
+    (tmp_path / "test_a.py").write_text("from thing import V\ndef test():\n    assert V == 1\n")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(tmp_path / "lib"), os.environ.get("PYTHONPATH", "")]))
+    assert run_pytest(tmp_path, [], 60)[0] == 0
+    assert run_pytest(tmp_path, [Proposal("lib/thing.py", "V = 1\n", "V = 2\n")], 60)[0] == 1
+
+
+def test_pytest_options_that_need_the_cache_work(tmp_path):
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --ff\n")
+    (tmp_path / "test_a.py").write_text("def test(cache): pass\n")
+    assert run_pytest(tmp_path, [], 60)[0] == 0
+    (tmp_path / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test(): pass\n")
+    assert run_pytest(tmp_path, [], 60)[0] == -1
+
+
+def test_more_paths(project):  # noqa: F811
+    (project / "pkg").mkdir()
+    (project / "pkg/__init__.py").write_text("")
+    team = DevTeam(project, Scripted())
+    good = ("locale/tr.json", "html/index.html", "email/welcome.txt", "pkg/__init__.py")
+    assert team.apply_edits([{"path": p, "old": "", "new": "x = 1"} for p in good]) == []
+    assert team.apply_edits([{"path": "usercustomize/__init__.py", "old": "", "new": "x"}])
+
+
+def test_run_tests_without_the_test_agent_approves_nothing(tmp_path):
+    (tmp_path / "a.py").write_text("import yaml\nyaml.load(x)\n")
+    report = run_team(tmp_path, names=["fixer", "patch-reviewer"], run_tests=True)
+    assert report.proposals == [] and any("withheld" in n for n in report.notes)
+
+
+def test_exit_codes_for_errors(tmp_path, capsys):
+    (tmp_path / "log").write_bytes(b"\xfc nonsense\n")
+    (tmp_path / "base").write_text("{}")
+    assert main(["logs", str(tmp_path / "log")]) == 2
+    assert main(["sentry", "--ports", "70000"]) == 2
+    assert main(["agents", "run", str(tmp_path), "--baseline", str(tmp_path / "base")]) == 2
+
+
+def test_sentry_survives_a_failing_accept():
+    class Flaky:
+        calls = 0
+
+        def fileno(self):
+            return -1 if self.calls > 3 else 5
+
+        def accept(self):
+            self.calls += 1
+            raise OSError("too many open files")
+    sentry, sock = NetSentry([]), Flaky()
+    sentry._running = True
+    sentry._serve(sock, 1)
+    assert sock.calls == 4
+
+
+def test_absolute_artifact_globs(tmp_path):
+    (tmp_path / "x.scan").write_text("")
+    assert any(i.kind == "artifact" for i in scan_host(extra_artifacts=[str(tmp_path / "*.scan")]))

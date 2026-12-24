@@ -199,8 +199,8 @@ class Orchestrator:
         report.findings.sort(key=lambda f: (-f.severity, f.path, f.line, f.rule))
         # Only what the last gate let through counts as approved. A gate that
         # was asked for but crashed or timed out approves nothing.
-        testing = ctx.run_tests and any(a.name == "test-runner" for a in self.agents)
+        testing = ctx.run_tests
         gate = ctx.results.get("test-runner" if testing else "patch-reviewer")
         report.proposals = gate.proposals if gate else []
-        if testing and not gate:
-            report.notes.append("patches were withheld: the test run did not finish")
+        if testing and not gate and ctx.results.get("patch-reviewer", AgentOutput()).proposals:
+            report.notes.append("patches were withheld: the test run did not finish, or test-runner was not selected")

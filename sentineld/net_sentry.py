@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Callable, Iterable, List, Optional
 
@@ -99,8 +100,8 @@ class NetSentry:
                 s.listen(self.backlog)
                 s.settimeout(1.0)
                 port = s.getsockname()[1]   # resolves port 0 to the real one
-            except OSError:
-                # Port in use or not permitted — skip it, keep the rest.
+            except (OSError, OverflowError):
+                # Port in use, not permitted or out of range — skip it, keep the rest.
                 s.close()
                 continue
             self._socks.append(s)
@@ -138,7 +139,10 @@ class NetSentry:
             except socket.timeout:
                 continue
             except OSError:
-                break
+                if sock.fileno() < 0:
+                    break           # closed by stop()
+                time.sleep(0.1)     # e.g. out of file descriptors; try again
+                continue
             with conn:
                 conn.settimeout(2.0)   # a stalled client must not block the port
                 banner = self.banners.get(port)

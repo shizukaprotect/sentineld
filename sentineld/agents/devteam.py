@@ -19,7 +19,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .base import SKIP_DIRS, AgentContext, Proposal, SourceFile
 from .code_security import find_secrets
@@ -156,7 +156,7 @@ class DevTeam:
     @staticmethod
     def _edit(state: Dict[str, str], path: str, old: str, new: str) -> str:
         if not old:
-            if path in state:
+            if state.get(path):         # an empty file, such as __init__.py, may be filled
                 return "already exists; give the text to replace in 'old'"
             state[path] = new
             return ""
@@ -170,6 +170,7 @@ class DevTeam:
         # Case-insensitive, since some file systems are.
         return (path in self.withheld or path.lower().endswith((".pth", ".gyp"))
                 or any(p.lower() in _PROTECTED or p.startswith(".") or p.lower() in SKIP_DIRS
+                       or p.lower() in ("sitecustomize", "usercustomize")
                        for p in path.split("/")))
 
     def _path_problem(self, path: str, tests_only: bool) -> str:
@@ -193,6 +194,8 @@ class DevTeam:
     def _shadows(self, parts: List[str]) -> bool:
         """True for a new top-level module, such as pytest.py, that Python would
         import in place of the real one."""
+        if not parts[-1].endswith((".py", ".pyw", ".pyi", ".so", ".pyd")):
+            return False
         prefix = "src/" if parts[0] == "src" and len(parts) > 1 else ""
         top = parts[1] if prefix else parts[0]
         name = top[:-3] if top.endswith(".py") else top
@@ -210,10 +213,13 @@ class DevTeam:
         """Remove words that only occur in withheld files: a failing assertion
         prints values, and the test output goes to the model."""
         public = set(re.findall(r"[^\s\"'=:,;()\[\]{}]+", "\n".join(self.current.values())))
+        private: Set[str] = set()
         for path in self.withheld:
             source = self.ctx.file(path)
-            for word in set(re.findall(r"[^\s\"'=:,;()\[\]{}]{4,}", source.text if source else "")) - public:
-                output = output.replace(word, "[withheld]")
+            private.update(re.findall(r"[^\s\"'=:,;()\[\]{}]{4,}", source.text if source else ""))
+        # Longest first: replacing "prod" inside "prod-9f8a" would leave the rest readable.
+        for word in sorted(private - public, key=len, reverse=True):
+            output = output.replace(word, "[withheld]")
         hidden = {f.line for f in find_secrets(SourceFile("output.env", output))}
         return "\n".join("[withheld]" if i in hidden else line for i, line in enumerate(output.split("\n"), 1))
 

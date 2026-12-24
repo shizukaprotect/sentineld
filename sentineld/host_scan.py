@@ -20,6 +20,7 @@ All matchers are generic by default; extend them for your environment.
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 from dataclasses import dataclass, field
@@ -125,6 +126,16 @@ def _processes() -> List[str]:
 # Public API
 # --------------------------------------------------------------------------- #
 
+def _artifacts(patterns: list, base: Path) -> List[HostIOC]:
+    """Files matching *patterns*: globs, absolute or relative to *base*."""
+    out = []
+    for pattern in patterns:
+        found = glob.glob(str(pattern)) or [pattern] if os.path.isabs(pattern) else base.glob(pattern)
+        out += [HostIOC("artifact", Severity.MEDIUM, "Suspicious artifact present.", str(c), tags=["artifact"])
+                for c in map(Path, found) if c.exists()]
+    return out
+
+
 def scan_host(
     extra_ports: Optional[dict] = None,
     extra_procs: Optional[list] = None,
@@ -161,15 +172,6 @@ def scan_host(
                 iocs.append(HostIOC("process", sev, desc, cmd[:160]))
                 break
 
-    base = Path(home) if home else Path.home()
-    for pattern in (extra_artifacts or []):
-        p = Path(pattern)
-        candidates = ([p] if p.is_absolute() else list(base.glob(pattern)))
-        for c in candidates:
-            if c.exists():
-                iocs.append(HostIOC("artifact", Severity.MEDIUM,
-                                    "Suspicious artifact present.", str(c),
-                                    tags=["artifact"]))
-
+    iocs += _artifacts(extra_artifacts or [], Path(home) if home else Path.home())
     iocs.sort(key=lambda i: i.severity, reverse=True)
     return iocs

@@ -58,7 +58,12 @@ def _cmd_logs(args) -> int:
         burst_window_seconds=args.burst_window,
         burst_threshold=args.burst_threshold,
     )
-    src = sys.stdin if args.access_log == "-" else open(args.access_log, encoding="utf-8", errors="ignore")
+    if args.access_log == "-":
+        src = sys.stdin
+        if hasattr(src, "reconfigure"):
+            src.reconfigure(encoding="utf-8", errors="replace")      # logs hold whatever clients sent
+    else:
+        src = open(args.access_log, encoding="utf-8", errors="replace")
     try:
         analyzer.feed_lines(src)
     finally:
@@ -73,6 +78,8 @@ def _cmd_logs(args) -> int:
         print("\nTop offenders (by attack hits):")
         for ip, hits in analyzer.top_offenders():
             print(printable(f"  {ip:<40} {hits}"))
+    if analyzer.unparsed_lines and not analyzer.parsed_lines:
+        return 2                # nothing was analysed, so this is not a clean log
     return 1 if findings else 0
 
 
@@ -111,7 +118,7 @@ def _cmd_sentry(args) -> int:
     bound = sentry.start()
     if not bound:
         print("No ports could be bound (in use or not permitted).", file=sys.stderr)
-        return 1
+        return 2
     print(f"Sentry listening on {', '.join(map(str, bound))}. Ctrl-C to stop.", file=sys.stderr)
     try:
         while True:

@@ -21,7 +21,13 @@
 - `polyglot-security` parses JavaScript/TypeScript, PHP and shell and follows request
   input to the dangerous call, across lines and variables. 11 new rules.
 - Writing changes undoes itself if it fails midway.
+- The fixer leaves memo dictionaries and deliberate catch-alls alone.
 - Reports survive undecodable file names and escape text that could act on the reader.
+
+### Fixed
+- One log line with a huge HTML entity aborted the whole scan.
+- A log in which no line could be parsed exits with 2, not 0; so does a busy decoy port.
+- The decoy-port sentry recovers after running out of file descriptors.
 
 ### Project
 - CI on Python 3.9 to 3.13, ruff and mypy configuration.

@@ -134,6 +134,7 @@ def _count_encoding_layers(raw: str) -> int:
 # its malformed relatives (%c0%2e, %c1%1c), and IIS-style %uXXXX.
 _OVERLONG = re.compile(r"%(?:c([01])%([0-9a-f]{2})|(?:e0%8|f0%80%8|f8%80%80%8)([01])%([89ab][0-9a-f])"
                        r"|u([0-9a-f]{4}))", re.IGNORECASE)
+_LONG_ENTITY = re.compile(r"&#(?:x[0-9a-f]{40,}|[0-9]{40,});?", re.IGNORECASE)
 _BACKSLASH_ESCAPE = re.compile(r"\\(?:u([0-9a-f]{4})|x([0-9a-f]{2}))", re.IGNORECASE)
 # Look-alikes that NFKC leaves alone. U+560A/U+560D truncate to LF/CR.
 _LOOKALIKES = str.maketrans({"\u2215": "/", "\u2044": "/", "\u2216": "\\", "\uefc8": "/", "\uf025": "/", "\u560a": "\n", "\u560d": "\r"})
@@ -159,7 +160,8 @@ def _decode_and_fold(raw: str) -> str:
             break
         cur = dec
     if "&" in cur:
-        cur = html.unescape(cur)
+        # int() refuses thousands of digits; no character needs more than seven.
+        cur = html.unescape(_LONG_ENTITY.sub("\ufffd", cur))
     if "\\" in cur:
         cur = _BACKSLASH_ESCAPE.sub(lambda m: chr(int(m[1] or m[2], 16)), cur)
     if not cur.isascii():
@@ -399,7 +401,7 @@ _SQLI = [
      re.compile(r"\binto\s+(?:out|dump)file\b|\bload\s+data\s+(?:local\s+)?infile\b"), Severity.HIGH,
      "SQL statement reading or writing server files."),
     ("order_by_probe",
-     re.compile(r"(?:^|['\")\d=])\s*(?:order|group)\s+by\s+(?:\d+\s*(?:,\s*\d+\s*){0,30}(?:--|\#|/\*|;|$|&\w)|[\w,`\s]{1,60}\shaving\s)"),
+     re.compile(r"['\")\d]\s*(?:order|group)\s+by\s+(?:\d+\s*(?:,\s*\d+\s*){0,30}(?:--|\#|/\*|;|$|&\w)|[\w,`\s]{1,60}\shaving\s)"),
      Severity.MEDIUM,
      "ORDER BY / GROUP BY probe used to count columns."),
     # The first quote in the value closes the string and a comment ends the query.
@@ -589,7 +591,7 @@ _SSRF = [
 _CRLF = [
     ("header_injection",
      re.compile(r"^\S{0,1000}[ ]?[\r\n]\s*(?:set-cookie\s*:\s*[\w-]+=|location\s*:\s*(?:https?:)?//|content-(?:length\s*:\s*\d|type\s*:\s*\w+/)"
-                r"|transfer-encoding\s*:|access-control-[\w-]{1,40}\s*:|x-[\w-]{1,40}\s*:|refresh\s*:\s*\d|b?cc\s*:\s*\S{1,80}@|http/\d)"
+                r"|transfer-encoding\s*:|access-control-[\w-]{1,40}\s*:|x-[\w-]{1,40}\s*:|refresh\s*:\s*\d|bcc\s*:\s*\S{1,80}@|http/\d)"
                 r"|^\S{0,1000}(?:\r\n|\n){2}\s*<(?:html|script|body|svg|img)\b"),
      Severity.HIGH, "Line break followed by an HTTP header (response splitting)."),
 ]
@@ -627,6 +629,22 @@ def scan_payload(value: str, where: str = "") -> List[Finding]:
     return _scan_evasion(raw, where, hides_attack) + attacks
 
 
+# "?fields=name|id" and "?q=dog & cat" look just like the shortest shell probes.
+_PLAIN_WORD = re.compile(r"(?:(\|)|=?&)\s*(?:id|cat|dir|date|sort|find|host|more|time|who|type|set|ls|ps)\s?")
+
+
+def _shell_severity(rx, text: str, default: Severity) -> Severity:
+    """Lower than *default* only if every match is one of those ambiguous forms."""
+    worst = Severity.LOW
+    for m in rx.finditer(text):
+        plain = _PLAIN_WORD.fullmatch(m.group().rstrip("|"))
+        if not plain:
+            return default
+        if plain[1]:
+            worst = Severity.MEDIUM
+    return worst
+
+
 def _scan_classes(raw: str, where: str, classes) -> List[Finding]:
     findings: List[Finding] = []
     folded = _decode_and_fold(raw)
@@ -638,8 +656,11 @@ def _scan_classes(raw: str, where: str, classes) -> List[Finding]:
             if technique in seen:
                 continue
             # Line-break signatures need the text before whitespace is collapsed.
-            if any(rx.search(text) for text in ((folded,) if technique in _MULTILINE else forms)):
+            text = next((t for t in ((folded,) if technique in _MULTILINE else forms) if rx.search(t)), None)
+            if text is not None:
                 seen.add(technique)
+                if technique == "shell_metachars":
+                    sev = _shell_severity(rx, text, sev)
                 findings.append(Finding(
                     category, technique, sev, desc, where, spaced[:120],
                 ))

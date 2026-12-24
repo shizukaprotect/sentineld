@@ -64,12 +64,15 @@ class ClaudeProvider:
         })
         if not isinstance(reply, dict):
             raise LLMError(f"{role}: the API sent an unexpected answer")
-        usage = reply.get("usage") or {}
+        usage = reply.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
         self.input_tokens += usage.get("input_tokens") or 0
         self.output_tokens += usage.get("output_tokens") or 0
         if reply.get("stop_reason") != "end_turn":
             raise LLMError(f"{role}: the model stopped early ({reply.get('stop_reason')})")
-        text = "".join(b.get("text", "") for b in reply.get("content") or [] if b.get("type") == "text")
+        content = reply.get("content")
+        text = "".join(str(b.get("text", "")) for b in (content if isinstance(content, list) else [])
+                       if isinstance(b, dict) and b.get("type") == "text")
         try:
             data = json.loads(text)
         except ValueError:

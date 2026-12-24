@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import signal
+import site
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ from .base import Agent, AgentContext, AgentFinding, AgentOutput, Proposal, Sour
 from .code_security import _REQUESTS, PolyglotSecurityAgent, dotted, find_secrets, import_aliases, keyword, scan_python
 from .infra_security import scan_config
 from .orchestrator import is_suppressed
-from .patching import safe_target, write_proposals
+from .patching import UnsafePath, safe_target, write_proposals
 
 M, L, I = Severity.MEDIUM, Severity.LOW, Severity.INFO
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -245,7 +246,11 @@ def fix_python(source: SourceFile, allowed) -> Tuple[str, List[str], Set[str]]:
         rules.add(rule)
         reasons.append(f"line {line}: {what}")
 
+    # Python before 3.12 reports unreliable positions inside f-strings.
+    in_fstring = {id(c) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for c in ast.walk(n)}
     for n in ast.walk(tree):
+        if id(n) in in_fstring:
+            continue
         if isinstance(n, ast.Call):
             _fix_call(n, aliases, allowed, ed, record)
         elif isinstance(n, ast.Try):
@@ -284,11 +289,14 @@ def _fix_bare_except(statement: ast.Try, allowed, ed: _Editor, record) -> None:
     if handler is None or handler.type is not None or not allowed("DEV-BARE-EXCEPT", handler.lineno):
         return
     # "except: cleanup(); raise" is right to catch everything.
-    if any(isinstance(x, ast.Raise) for x in ast.walk(handler)):
+    # So is a forked child that must reach os._exit() whatever happens.
+    if any(isinstance(x, ast.Raise) or getattr(x, "attr", getattr(x, "id", "")) == "_exit"
+           for x in ast.walk(handler)):
         return
     # After "except Exception:" the bare one exists for the rest; rewriting it would make it dead code.
+    # After "except KeyboardInterrupt: raise" it is a deliberate catch-all, SystemExit included.
     earlier = {n.id for h in statement.handlers[:-1] if h.type for n in ast.walk(h.type) if isinstance(n, ast.Name)}
-    if earlier & {"Exception", "BaseException"}:
+    if earlier & {"Exception", "BaseException", "KeyboardInterrupt", "SystemExit", "GeneratorExit"}:
         return
     start = ed.at(handler.lineno, handler.col_offset)
     m = re.match(rb"except\s*:", ed.get(start, start + 40))
@@ -348,6 +356,23 @@ def _first_line(statement: ast.stmt) -> int:
     return min(d.lineno for d in decorators) if decorators else statement.lineno
 
 
+def _is_memo(function, name: str) -> bool:
+    """True if the default works as memory between calls: the function both looks
+    things up in it and adds to it. Merely appending is the usual mistake."""
+    looks = writes = False
+    for n in ast.walk(function):
+        if isinstance(n, ast.Compare) and any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
+            looks |= any(isinstance(c, ast.Name) and c.id == name for c in n.comparators)
+        elif isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.value, ast.Name) and n.value.id == name:
+            if isinstance(n, ast.Subscript):
+                looks |= isinstance(n.ctx, ast.Load)
+                writes |= not isinstance(n.ctx, ast.Load)
+            else:
+                looks |= n.attr in ("get", "setdefault")
+                writes |= n.attr in ("add", "append", "update", "setdefault", "extend", "insert")
+    return looks and writes
+
+
 def _fix_defaults(function, source: SourceFile, ed: _Editor, record) -> None:
     code = function.body[1:] if _is_docstring(function.body[0]) else function.body
     if not code:
@@ -364,6 +389,8 @@ def _fix_defaults(function, source: SourceFile, ed: _Editor, record) -> None:
             continue                            # None would not fit the annotation
         if arg.arg.startswith("_") or re.search(r"cache|memo", arg.arg, re.I):
             continue                            # shared between calls on purpose
+        if _is_memo(function, arg.arg):
+            continue
         lo, hi = ed.span(default)
         guards += f"{pad}if {arg.arg} is None:{eol}{pad}    {arg.arg} = {ed.get(lo, hi).decode()}{eol}"
         ed.replace(lo, hi, "None")
@@ -540,8 +567,19 @@ def _verified(report: Path) -> bool:
         head = report.read_text(encoding="utf-8", errors="replace")[:4000]
     except OSError:
         return False
-    counts = dict(re.findall(r'\b(errors|failures|tests)="(\d+)"', head))
-    return counts.get("errors") == "0" and counts.get("failures") == "0" and int(counts.get("tests", 0)) > 0
+    counts = dict(re.findall(r'\b(errors|failures|skipped|tests)="(\d+)"', head))
+    return counts.get("errors") == "0" and counts.get("failures") == "0" \
+        and int(counts.get("tests", 0)) > int(counts.get("skipped", 0))
+
+
+def _python_path(root: Path, copy: Path) -> str:
+    """The caller's PYTHONPATH, with entries inside the project pointed at the
+    copy; otherwise the tests would import the unpatched original."""
+    paths = [copy, copy / "src"]
+    for entry in filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep)):
+        full = Path(entry).resolve()
+        paths.append(copy / full.relative_to(root) if full == root or root in full.parents else full)
+    return os.pathsep.join(map(str, paths))
 
 
 def run_pytest(root: Path, proposals: List[Proposal], timeout: float) -> Tuple[Optional[int], str]:
@@ -552,16 +590,20 @@ def run_pytest(root: Path, proposals: List[Proposal], timeout: float) -> Tuple[O
     project's own code. The copy protects the files and only a few harmless
     environment variables are passed on, but it is NOT a sandbox.
     """
+    base = Path(tempfile.gettempdir()).resolve()
+    if base == root or root in base.parents:
+        raise UnsafePath(f"the temporary folder {base} is inside the project; set TMPDIR to another one")
     with tempfile.TemporaryDirectory(prefix="sentineld-") as tmp:
         copy, report = Path(tmp) / "project", Path(tmp) / "report.xml"
         shutil.copytree(root, copy, symlinks=True, ignore=lambda d, names: _uncopied(d, names, root))
         write_proposals(copy, proposals)
         env = {k: v for k, v in os.environ.items() if _KEPT_ENV.match(k)}
-        env.update(HOME=tmp, PYTHONDONTWRITEBYTECODE="1",
-                   PYTHONPATH=os.pathsep.join(filter(None, [str(copy), str(copy / "src"), env.get("PYTHONPATH")])))
+        env.update(HOME=tmp, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=_python_path(root, copy))
+        if site.USER_BASE:
+            env["PYTHONUSERBASE"] = site.USER_BASE      # pytest may be installed there
         with open(Path(tmp) / "output", "w+b") as log:
             proc = subprocess.Popen(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}"],
+                [sys.executable, "-m", "pytest", "-q", f"--junitxml={report}"],
                 cwd=copy, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True)
             _RUNNING.add(proc)

@@ -25,7 +25,13 @@ A hash of the value decides the split, 60% `dev` and 40% `holdout`.
 
 Order of work: the corpus was written and the baseline recorded; signatures were
 tuned on `dev` and on half of the public lists; then the engine was frozen and the
-holdout and all other sets were scored once. Nothing was changed after that.
+holdout and all other sets were scored once.
+
+A later code review made four small changes for crashes and false alarms (long
+entities, `name|id`, `order by 3`, `cc:`). Rescoring the bundled corpus, HttpParams,
+10,000 Fwaf bad queries and both JavaScript tutorials gave the same results, except
+HttpParams command injection (70.8% → 69.7%, one value) and Fwaf (23 of 10,000
+verdicts, 0.2 points). The tables show the numbers from before that review.
 
 ## Results
 

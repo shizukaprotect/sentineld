@@ -36,7 +36,8 @@ _COMBINED = re.compile(
     r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)")?'
 )
 # "METHOD target HTTP/x" — the target may hold raw spaces when a client sends them.
-_REQUEST = re.compile(r"(?P<method>[A-Za-z]+)\s+(?P<path>\S.*?)(?:\s+HTTP/[\d.]+)?$")
+_REQUEST = re.compile(r"(?P<method>[A-Za-z]+)\s+(?P<path>\S.*)$")
+_PROTOCOL = re.compile(r"HTTP/[\d.]+$")
 # Apache/Nginx escape quotes, backslashes and control bytes inside quoted fields.
 _LOG_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|(["\\]))')
 
@@ -115,11 +116,14 @@ def parse_line(line: str) -> Optional[LogEvent]:
         size = 0
     request = _unescape(gd["request"])
     rm = _REQUEST.match(request)
+    path = rm["path"] if rm else request
+    if rm:
+        path = _PROTOCOL.sub("", path).rstrip()
     return LogEvent(
         ip=gd["ip"],
         time=ts,
         method=rm["method"] if rm else "",
-        path=rm["path"] if rm else request,
+        path=path,
         status=int(gd["status"]),
         size=size,
         referer=_unescape(gd["referer"] or ""),

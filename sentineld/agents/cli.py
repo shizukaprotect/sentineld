@@ -68,7 +68,10 @@ def _cmd_run(args) -> int:
     ctx = _context(args)
     baseline = None
     if args.baseline:
-        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))["findings"]
+        data = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        baseline = data.get("findings") if isinstance(data, dict) else None
+        if not isinstance(baseline, dict) or not all(isinstance(n, int) for n in baseline.values()):
+            raise ValueError(f"{args.baseline} is not a baseline file")
     report = Orchestrator(agents, args.timeout).run(ctx, baseline)
     _save_results(args, report, ctx.root)
 
