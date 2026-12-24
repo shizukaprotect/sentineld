@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sentineld"
+version = "1.0.0"
+description = "Passive defensive detection toolkit: spot automated web-attack and reconnaissance traffic."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "sentineld contributors" }]
+keywords = ["security", "blue-team", "waf", "ids", "detection", "log-analysis", "honeypot"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Information Technology",
+    "Topic :: Security",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+]
+dependencies = []
+
+[project.optional-dependencies]
+host = ["psutil>=5.9"]        # richer process/port enumeration
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+sentineld = "sentineld.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/shizukaprotect/sentineld"
+
+[tool.setuptools]
+packages = ["sentineld"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,4 @@
+# Core library has NO required dependencies (standard library only).
+# Optional extras:
+psutil>=5.9    # optional: richer process/port enumeration for `sentineld host`
+pytest>=7.0    # optional: run the test suite

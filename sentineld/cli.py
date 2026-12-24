@@ -1,0 +1,159 @@
+"""
+Command-line interface for sentineld.
+
+    sentineld logs ACCESS_LOG [--min-severity LOW] [--json]
+    sentineld scan "GET" "/path?x=..." [--body STR]
+    sentineld host [--artifact GLOB ...] [--port N:DESC ...]
+    sentineld sentry --ports 23,2323,3389 [--host 0.0.0.0]
+
+Exit code is 0 when no finding at/above the threshold is produced, else 1 —
+so it slots into CI / cron alerting.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import List
+
+from .signatures import Severity, scan_request, Finding
+from .log_analyzer import LogAnalyzer
+from .host_scan import scan_host
+from .net_sentry import NetSentry
+
+
+def _sev(name: str) -> Severity:
+    try:
+        return Severity[name.upper()]
+    except KeyError:
+        raise argparse.ArgumentTypeError(f"unknown severity {name!r}")
+
+
+def _emit(findings: List, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([_to_dict(f) for f in findings], indent=2))
+    else:
+        if not findings:
+            print("No findings.")
+        for f in findings:
+            print(f)
+
+
+def _to_dict(f) -> dict:
+    d = {k: getattr(f, k) for k in vars(f)}
+    if "severity" in d:
+        d["severity"] = d["severity"].name
+    return d
+
+
+def _cmd_logs(args) -> int:
+    analyzer = LogAnalyzer(
+        burst_window_seconds=args.burst_window,
+        burst_threshold=args.burst_threshold,
+    )
+    src = sys.stdin if args.access_log == "-" else open(args.access_log, encoding="utf-8", errors="ignore")
+    try:
+        analyzer.feed_lines(src)
+    finally:
+        if src is not sys.stdin:
+            src.close()
+    findings = [f for f in analyzer.summary() if f.severity >= args.min_severity]
+    _emit(findings, args.json)
+    if not args.json and findings:
+        print("\nTop offenders (by attack hits):")
+        for ip, hits in analyzer.top_offenders():
+            print(f"  {ip:<40} {hits}")
+    return 1 if findings else 0
+
+
+def _cmd_scan(args) -> int:
+    headers = {}
+    for h in args.header or []:
+        if ":" in h:
+            k, v = h.split(":", 1)
+            headers[k.strip()] = v.strip()
+    findings = [f for f in scan_request(args.method, args.path, headers, args.body)
+                if f.severity >= args.min_severity]
+    _emit(findings, args.json)
+    return 1 if findings else 0
+
+
+def _cmd_host(args) -> int:
+    extra_ports = {}
+    for spec in args.port or []:
+        num, _, desc = spec.partition(":")
+        extra_ports[int(num)] = desc or "user-specified suspect port"
+    iocs = [i for i in scan_host(extra_ports=extra_ports, extra_artifacts=args.artifact)
+            if i.severity >= args.min_severity]
+    _emit(iocs, args.json)
+    return 1 if iocs else 0
+
+
+def _cmd_sentry(args) -> int:
+    ports = [int(p) for p in args.ports.split(",") if p.strip()]
+
+    def on_hit(ev):
+        print(json.dumps(ev) if args.json else
+              f"[probe] {ev['time']} {ev['src_ip']}:{ev['src_port']} -> tcp/{ev['port']}",
+              flush=True)
+
+    sentry = NetSentry(ports=ports, on_event=on_hit, bind_host=args.host)
+    bound = sentry.start()
+    if not bound:
+        print("No ports could be bound (in use or not permitted).", file=sys.stderr)
+        return 1
+    print(f"Sentry listening on {', '.join(map(str, bound))}. Ctrl-C to stop.", file=sys.stderr)
+    try:
+        while True:
+            import time
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sentry.stop()
+        print(f"\n{len(sentry.events)} probe(s) recorded.", file=sys.stderr)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="sentineld",
+                                description="Passive defensive detection toolkit.")
+    p.add_argument("--json", action="store_true", help="emit findings as JSON")
+    p.add_argument("--min-severity", type=_sev, default=Severity.LOW,
+                   help="INFO|LOW|MEDIUM|HIGH|CRITICAL (default LOW)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    pl = sub.add_parser("logs", help="analyze a web access log")
+    pl.add_argument("access_log", help="path to access log, or - for stdin")
+    pl.add_argument("--burst-window", type=int, default=60)
+    pl.add_argument("--burst-threshold", type=int, default=100)
+    pl.set_defaults(func=_cmd_logs)
+
+    ps = sub.add_parser("scan", help="scan a single request")
+    ps.add_argument("method")
+    ps.add_argument("path")
+    ps.add_argument("--body")
+    ps.add_argument("--header", action="append", help='e.g. --header "User-Agent: curl/8"')
+    ps.set_defaults(func=_cmd_scan)
+
+    ph = sub.add_parser("host", help="scan the local host for offensive-tool signals")
+    ph.add_argument("--artifact", action="append", help="path/glob under $HOME to flag")
+    ph.add_argument("--port", action="append", help="extra suspect port, N or N:desc")
+    ph.set_defaults(func=_cmd_host)
+
+    pn = sub.add_parser("sentry", help="run a passive decoy-port sentry")
+    pn.add_argument("--ports", required=True, help="comma-separated ports, e.g. 23,2323,3389")
+    pn.add_argument("--host", default="0.0.0.0")
+    pn.set_defaults(func=_cmd_sentry)
+
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
