@@ -13,6 +13,8 @@
   client itself put there.
 - Slow password guessing from one address (`password_guessing`) and guessing spread over many
   (`credential_spray`). In live alerts the latter has `-` as its address.
+- `logs --sigma RULES` also applies Sigma rules for web servers, from a file or folder of
+  yours. Rules that an access log cannot answer are named and skipped.
 - Two new classes: `deser` (PHP, Java and node-serialize objects) and `proto` (prototype
   pollution).
 - Commands broken up with quotes (`c'a't`), wildcards in place of names, Windows batch and

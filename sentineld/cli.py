@@ -2,6 +2,7 @@
 Command-line interface for sentineld.
 
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
+                   [--sigma RULES]
     sentineld panel [--log ACCESS_LOG] [--port N]
     sentineld scan "GET" "/path?x=..." [--body STR]
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
@@ -25,6 +26,7 @@ from typing import List
 from .agents.cli import register as register_agents
 from .agents.llm import LLMError
 from .agents.reporting import printable
+from .sigma import load_rules
 from .signatures import Severity, scan_request
 from .log_analyzer import LogAnalyzer
 from .host_scan import scan_host
@@ -63,8 +65,18 @@ def _stdin():
     return sys.stdin
 
 
+def _sigma_rules(paths) -> list:
+    rules, skipped = load_rules(paths or [])
+    for reason in skipped:
+        print(printable(f"warning: rule skipped: {reason}"), file=sys.stderr)
+    if paths and not rules:
+        raise ValueError("--sigma: no usable rules for web server logs")
+    return rules
+
+
 def _log_options(args) -> dict:
-    return {"burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
+    return {"rules": _sigma_rules(args.sigma),
+            "burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
             "login_window_seconds": args.login_window, "login_failures": args.login_failures,
             "trusted_proxies": args.trusted_proxy or []}
 
@@ -210,6 +222,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="refused logins from one address, or refused addresses, to report (default 20)")
     pl.add_argument("--trusted-proxy", action="append", metavar="CIDR",
                     help="your proxy's address or range; take the client from X-Forwarded-For (repeatable)")
+    pl.add_argument("--sigma", action="append", metavar="RULES",
+                    help="also apply Sigma rules for web servers, from a file or folder (repeatable)")
     pl.set_defaults(func=_cmd_logs)
 
     pw = sub.add_parser("panel", help="see your own traffic on a page that only this machine can open")
