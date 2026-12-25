@@ -37,8 +37,11 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
+
+if TYPE_CHECKING:
+    from .exceptions import IgnoreList
 
 
 class Severity(IntEnum):
@@ -716,7 +719,7 @@ _PROTO = [
      Severity.HIGH, "Property name that changes the prototype of every JavaScript object."),
 ]
 
-_CLASSES = [
+_CLASSES: List[Tuple[str, list]] = [
     ("sqli", _SQLI),
     ("nosql", _NOSQL),
     ("ldap", _LDAP),
@@ -846,9 +849,17 @@ def _with_fields(whole: str, values: List[str], where: str) -> List[Finding]:
     return list(best.values())
 
 
-def scan_target(target: str, where: str = "path") -> List[Finding]:
+def scan_target(target: str, where: str = "path", ignore: "Optional[IgnoreList]" = None) -> List[Finding]:
     """Scan a request target: the whole of it and each query parameter."""
-    return _with_fields(target, _query_values(target.partition("?")[2]), where)
+    found = _with_fields(target, _query_values(target.partition("?")[2]), where)
+    if not ignore or not found:
+        return found
+    from .exceptions import target_without
+    return ignore.keep(found, target, lambda names: scan_target(target_without(target, names), where))
+
+
+def _scan_body(body: str) -> List[Finding]:
+    return _with_fields(body, _body_values(body), "body")
 
 
 def scan_request(
@@ -856,18 +867,26 @@ def scan_request(
     path: str,
     headers: Optional[dict] = None,
     body: Optional[str] = None,
+    ignore: "Optional[IgnoreList]" = None,
 ) -> List[Finding]:
     """
     Convenience wrapper that scans a whole request: the path+query string, the
     body, and a few headers attackers abuse (User-Agent, Referer, Cookie,
     X-Forwarded-For). Every other header is checked for JNDI lookups only, since
     those fire from any logged header. Returns findings, highest severity first.
+
+    *ignore* leaves out known harmless hits, see :mod:`sentineld.exceptions`.
     """
-    findings: List[Finding] = []
-    findings += scan_target(_text(path), where="path")
+    target = _text(path)
+    findings = scan_target(target, "path", ignore)
     if body:
         text = _text(body)
-        findings += _with_fields(text, _body_values(text), "body")
+        found = _scan_body(text)
+        if ignore and found:
+            from .exceptions import body_without
+            found = ignore.keep(found, target, lambda names: _scan_body(body_without(text, names)))
+        findings += found
+    in_headers: List[Finding] = []
     if headers:
         full = {"user-agent", "referer", "cookie", "x-forwarded-for"}
         for key, val in headers.items():
@@ -875,8 +894,9 @@ def scan_request(
                 continue
             key, val = _text(key), _text(val)       # ASGI servers pass bytes
             if key.lower() in full:
-                findings += scan_payload(val, where=key)
+                in_headers += scan_payload(val, where=key)
             else:
-                findings += _scan_classes(val, key, [("jndi", _JNDI)])
+                in_headers += _scan_classes(val, key, [("jndi", _JNDI)])
+    findings += ignore.keep(in_headers, target) if ignore else in_headers
     findings.sort(key=lambda f: f.severity, reverse=True)
     return findings

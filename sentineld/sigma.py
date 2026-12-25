@@ -7,21 +7,23 @@ Sigma is a shared format for log detection rules. The rules are yours to choose 
 are read from disk; none come with sentineld. Only rules for web servers are used
 (``logsource: category: webserver``), and a rule that needs something an access log
 does not hold, or a feature not supported here, is skipped and reported: a rule
-that quietly never matches would look like a clean log.
+that quietly never matches would look like a clean log. Rules that count others over
+time are in :mod:`sentineld.correlation`.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from .signatures import Severity
 from .yaml_lite import load_all
 
 if TYPE_CHECKING:
+    from .correlation import Correlation
     from .log_analyzer import LogEvent
 
 Test = Callable[["LogEvent"], bool]
@@ -75,6 +77,9 @@ class Rule:
     severity: Severity
     source: str
     matches: Test
+    name: str = ""
+    id: str = ""
+    alert: bool = field(default=True, compare=False)    # False: only counted by a correlation
 
 
 # --------------------------------------------------------------------------- #
@@ -303,6 +308,13 @@ class _Condition:
 # Rules
 # --------------------------------------------------------------------------- #
 
+def rule_heading(document: Dict[str, Any], source: str) -> Tuple[str, str, Severity]:
+    """(title, technique, severity)"""
+    title = str(document.get("title") or source or "untitled")
+    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:60]
+    return title, slug or "rule", _LEVELS.get(str(document.get("level")).lower(), Severity.MEDIUM)
+
+
 def compile_rule(rule: Any, source: str = "") -> Rule:
     """Raises :class:`SigmaError` if the rule cannot be applied to an access log."""
     if not isinstance(rule, dict) or not isinstance(rule.get("detection"), dict):
@@ -319,10 +331,9 @@ def compile_rule(rule: Any, source: str = "") -> Rule:
     if not conditions or not all(isinstance(c, str) for c in conditions):
         raise SigmaError("no condition")
     tests = [_Condition(c, selections).build() for c in conditions]
-    title = str(rule.get("title") or source or "untitled")
-    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:60]
-    severity = _LEVELS.get(str(rule.get("level")).lower(), Severity.MEDIUM)
-    return Rule(title, slug or "rule", severity, source, lambda ev: any(t(ev) for t in tests))
+    title, slug, severity = rule_heading(rule, source)
+    return Rule(title, slug, severity, source, lambda ev: any(t(ev) for t in tests),
+                str(rule.get("name") or ""), str(rule.get("id") or ""))
 
 
 def _files(paths: Iterable[str]) -> List[Path]:
@@ -335,24 +346,48 @@ def _files(paths: Iterable[str]) -> List[Path]:
     return out
 
 
-def load_rules(paths: Iterable[str]) -> Tuple[List[Rule], List[str]]:
+def _documents(path: Path) -> List[Any]:
+    with open(path, "rb") as fh:
+        data = fh.read(_MAX_RULE_BYTES + 1)
+    if len(data) > _MAX_RULE_BYTES:
+        raise SigmaError("file is too large")
+    return load_all(data.decode("utf-8"))
+
+
+def _hush(rules: List[Rule], correlations: List[Correlation]) -> List[Rule]:
+    """Rules that only serve a correlation do not report on their own."""
+    loud = {r for c in correlations if c.generate for r in c.rules}
+    quiet = {r for c in correlations for r in c.rules} - loud
+    return [replace(r, alert=False) if r in quiet else r for r in rules]
+
+
+def load_rules(paths: Iterable[str]) -> Tuple[List[Union[Rule, Correlation]], List[str]]:
     """Read rule files and folders. Returns the usable rules, and one line for each
     rule that was left out. A path that does not exist raises :class:`OSError`."""
+    from .correlation import compile_correlation    # that module builds on this one
+
     rules: List[Rule] = []
+    waiting: List[Tuple[str, str, Dict[str, Any]]] = []     # correlations may come before their rules
     skipped: List[str] = []
     for path in _files(paths):
-        with open(path, "rb") as fh:
-            data = fh.read(_MAX_RULE_BYTES + 1)
         try:
-            if len(data) > _MAX_RULE_BYTES:
-                raise SigmaError("file is too large")
-            documents = load_all(data.decode("utf-8"))
+            documents = _documents(path)
         except ValueError as exc:               # includes SigmaError, YamlError and bad UTF-8
             skipped.append(f"{path}: {exc}")
             continue
         for number, document in enumerate(documents, 1):
+            place = f"{path}{f' (document {number})' if len(documents) > 1 else ''}"
+            if isinstance(document, dict) and "correlation" in document:
+                waiting.append((place, path.name, document))
+                continue
             try:
                 rules.append(compile_rule(document, path.name))
             except SigmaError as exc:
-                skipped.append(f"{path}{f' (document {number})' if len(documents) > 1 else ''}: {exc}")
-    return rules, skipped
+                skipped.append(f"{place}: {exc}")
+    correlations: List[Correlation] = []
+    for place, name, document in waiting:
+        try:
+            correlations.append(compile_correlation(document, rules, name))
+        except SigmaError as exc:
+            skipped.append(f"{place}: {exc}")
+    return [*_hush(rules, correlations), *correlations], skipped

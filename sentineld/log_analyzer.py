@@ -24,12 +24,15 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence, Set, Union
 
+from .correlation import Correlation, CorrelationWatch
+from .exceptions import IgnoreList
 from .log_formats import Network, client_address, parse_json, parse_networks, parse_time, split_request
 from .logins import LoginWatch
+from .scoring import DEFAULT_SENSITIVITY, check_settings, score_findings
 from .sigma import Rule
 from .signatures import Finding, Severity, scan_payload, scan_target
 
@@ -95,6 +98,7 @@ class _IpState:
     status_404: int = 0
     total: int = 0
     attack_hits: int = 0
+    ignored: set = field(default_factory=set)     # sums already counted as ignored
 
 
 def _unescape(value: str) -> str:
@@ -143,7 +147,8 @@ def parse_line(line: str, trusted_proxies: Sequence[Network] = ()) -> Optional[L
 class LogAnalyzer:
     """
     Stateful analyzer. Feed it lines (or events); it accumulates per-IP state and
-    returns findings. Thresholds are configurable.
+    returns findings. Thresholds are configurable. With *score_threshold*, a request
+    whose findings add up to it is reported once more, as ``score/request_score``.
 
     >>> a = LogAnalyzer()
     >>> findings = a.feed_lines(open("access.log"))
@@ -160,14 +165,27 @@ class LogAnalyzer:
         login_window_seconds: int = 21_600,
         login_failures: int = 20,
         trusted_proxies: Iterable[str] = (),
-        rules: Iterable[Rule] = (),
+        rules: Iterable[Union[Rule, Correlation]] = (),
+        score_threshold: Optional[int] = None,
+        sensitivity: int = DEFAULT_SENSITIVITY,
+        ignore: Optional[IgnoreList] = None,
     ):
+        if score_threshold is not None:
+            check_settings(score_threshold, sensitivity)
+        self._score_threshold, self._sensitivity = score_threshold, sensitivity
         self.burst_window = burst_window_seconds
         self.burst_threshold = burst_threshold
         self.enum_distinct_paths = enum_distinct_paths
         self.enum_404_threshold = enum_404_threshold
         self.max_paths = max(max_paths, enum_distinct_paths)     # remembered per address
-        self._rules = tuple(rules)
+        given = tuple(rules)
+        correlations = [r for r in given if isinstance(r, Correlation)]
+        plain = dict.fromkeys(r for r in given if isinstance(r, Rule))
+        # A correlation needs its rules, also when it was passed without them.
+        plain.update({replace(r, alert=False): None for c in correlations for r in c.rules if r not in plain})
+        self._rules = tuple(plain)
+        self.correlations = CorrelationWatch(correlations)
+        self._ignore = ignore
         self._proxies = parse_networks(trusted_proxies)
         self._logins = LoginWatch(login_window_seconds, login_failures)
         self._state: dict[str, _IpState] = defaultdict(_IpState)
@@ -201,13 +219,19 @@ class LogAnalyzer:
         if ev.status == 404:
             st.status_404 += 1
 
-        new += self._check_user_agent(ev)
+        new += self._kept(ev, self._check_user_agent(ev))
         new += self._check_payloads(ev, st)
-        new += self._check_rules(ev, st)
-        new += self._check_burst(ev, st)
-        new += self._check_logins(ev)
+        matched = [r for r in self._rules if r.matches(ev)]
+        new += self._check_rules(ev, st, matched)
+        new += self._kept(ev, self._check_score(ev, new))
+        new += self._kept(ev, self._check_correlations(ev, set(matched)))
+        new += self._kept(ev, self._check_burst(ev, st))
+        new += self._kept(ev, self._check_logins(ev))
         self.findings += new
         return new
+
+    def _kept(self, ev: LogEvent, findings: List[Finding]) -> List[Finding]:
+        return self._ignore.keep(findings, ev.path) if self._ignore and findings else findings
 
     def _check_user_agent(self, ev: LogEvent) -> List[Finding]:
         ua_l = (ev.ua or "").lower()
@@ -224,12 +248,13 @@ class LogAnalyzer:
         """Attack signatures in path/query, referer or user-agent."""
         new: List[Finding] = []
         if not ev.method and ev.path not in ("", "-"):
-            new.append(self._find(ev, "recon", "malformed_request", Severity.LOW,
-                                  "Request line is not valid HTTP — protocol probe or fuzzer."))
+            new += self._kept(ev, [self._find(ev, "recon", "malformed_request", Severity.LOW,
+                                              "Request line is not valid HTTP — protocol probe or fuzzer.")])
         for where, value in (("path", ev.path), ("referer", ev.referer), ("user-agent", ev.ua)):
             if not value or value == "-":
                 continue
-            for f in (scan_target if where == "path" else scan_payload)(value, where):
+            for f in (scan_target(value, where, self._ignore) if where == "path"
+                      else self._kept(ev, scan_payload(value, where))):
                 # Raw bytes in a malformed line are not evasion of anything.
                 if where == "path" and not ev.method and f.category == "evasion":
                     continue
@@ -239,11 +264,34 @@ class LogAnalyzer:
                 new.append(f)
         return new
 
-    def _check_rules(self, ev: LogEvent, st: _IpState) -> List[Finding]:
+    def _check_rules(self, ev: LogEvent, st: _IpState, matched: List[Rule]) -> List[Finding]:
         """Detection rules that the user supplied (see :mod:`sentineld.sigma`)."""
-        hits = [r for r in self._rules if r.matches(ev)]
-        st.attack_hits += len(hits)
-        return [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}") for r in hits]
+        found = self._kept(ev, [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}")
+                                for r in matched if r.alert])
+        st.attack_hits += len(found)
+        return found
+
+    def _check_correlations(self, ev: LogEvent, matched: Set[Rule]) -> List[Finding]:
+        """Rules about several requests (see :mod:`sentineld.correlation`)."""
+        new = []
+        for rule, counted, group in self.correlations.feed(ev, matched):
+            f = self._find(ev, "sigma", rule.technique, rule.severity,
+                           f"Rule: {rule.title} ({counted}{'; ' if group else ''}{group})")
+            f.evidence = group[:120]
+            if "c-ip" not in rule.group_by:     # about many addresses, not about the last one
+                f.where, f.tags = "aggregate", []
+            new.append(f)
+        return new
+
+    def _check_score(self, ev: LogEvent, found: List[Finding]) -> List[Finding]:
+        """What the findings of this one request add up to (see :mod:`sentineld.scoring`)."""
+        if self._score_threshold is None or not found:
+            return []
+        score = score_findings(found, self._score_threshold, self._sensitivity)
+        if not score.reached:
+            return []
+        return [self._find(ev, "score", "request_score", Severity.HIGH,
+                           f"Request scored {score.points} of {score.threshold}: {', '.join(score.counted)}.")]
 
     def _check_burst(self, ev: LogEvent, st: _IpState) -> List[Finding]:
         """Report each address once, when its requests in the window reach the threshold."""
@@ -302,7 +350,13 @@ class LogAnalyzer:
                 f"{ip} produced {st.status_404} × 404 — brute-force/fuzzing pattern.",
                 where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
             ))
-        return out
+        if not self._ignore or st is None:
+            return out
+        # This is asked again and again; one address is one ignored hit.
+        fresh = [f for f in out if f.technique not in st.ignored]
+        kept = self._ignore.keep(fresh)
+        st.ignored.update(f.technique for f in fresh if f not in kept)
+        return kept
 
     def forget(self, ip: str) -> None:
         """Drop what is remembered about an address, except its refused logins: these
