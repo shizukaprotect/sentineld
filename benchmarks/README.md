@@ -101,10 +101,10 @@ the same values. "Before" is commit `a4a6aa3`: 1.3.0 and the rule for a single `
 | Attack list | n | recall | classified |
 |---|---:|---:|---:|
 | Bundled corpus, dev | 183 | 98.4% → 98.9% | 97.8% → 98.4% |
-| **Bundled corpus, holdout** | 124 | 95.2% → **95.2%** | 95.2% → 95.2% |
+| **Bundled corpus, holdout** | 124 | 95.2% → **96.0%** | 95.2% → 96.0% |
 | HttpParams SQLi | 10852 | 93.6% → 95.7% | 93.6% → 95.7% |
 | HttpParams XSS | 532 | 70.9% → 72.9% | 70.9% → 72.9% |
-| HttpParams command injection | 89 | 64.0% → 64.0% | 60.7% → 60.7% |
+| HttpParams command injection | 89 | 64.0% → 66.3% | 60.7% → 64.0% |
 | HttpParams traversal | 290 | 50.7% → 50.7% | 50.7% → 50.7% |
 | Fwaf bad queries, mixed | 10000 | 56.1% → 61.2% | no class given |
 
@@ -151,7 +151,7 @@ machine vary by tens of percent. 100 KB of a repeated hostile fragment took unde
 - **Quoting an attack.** "What does ' OR 1=1 mean" is flagged.
 - **Plain internal URLs.** `http://localhost/admin` and private addresses are only
   `LOW`, because development callbacks look identical.
-- **Bare commands.** `id` or `ping -i 30 host` with no shell separator, and `; ps aux`,
+- **Bare commands.** `id` or `ping -i 30 host` with no shell separator,
   are missed.
 - **SQL.** Heavy-query delays other than `generate_series`, and stacked `begin … end`, are
   missed, as are single probe characters such as `'`.
