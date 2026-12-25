@@ -34,6 +34,10 @@
   leave out a hit that you know to be harmless. An unknown technique or an entry that can
   never apply is an error, and the number of ignored hits is shown. The same attack in another
   parameter is still reported. In Python: `IgnoreList`.
+- Sigma correlation rules: `event_count`, `value_count` and `temporal`, per `group-by` within a
+  `timespan`. Rules they refer to by name or id stay silent unless `generate` is set. Only `gt`
+  and `gte` conditions; what is not supported is named and skipped. Memory is bounded, and a
+  warning tells when that cost something.
 - With these signatures, scanning handles about a third fewer values per second.
 
 ## 1.3.0

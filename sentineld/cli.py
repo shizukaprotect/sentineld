@@ -32,6 +32,7 @@ from .sigma import load_rules
 from .scoring import DEFAULT_SENSITIVITY, DEFAULT_THRESHOLD, SENSITIVITIES, score_findings
 from .signatures import Severity, scan_request
 from .log_analyzer import LogAnalyzer
+from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList, read_entries
 from .host_scan import scan_host
 from .live import LiveAnalyzer, follow
@@ -90,12 +91,22 @@ def _ignore_list(args, rules=()) -> IgnoreList:
     entries = list(args.ignore or [])
     for path in args.ignore_file or []:
         entries += read_entries(path)
-    return IgnoreList(entries, sigma=[r.technique for r in rules])
+    return IgnoreList(entries, sigma=[r.technique for r in rules if not isinstance(r, Correlation)],
+                      sigma_aggregates=[r.technique for r in rules if isinstance(r, Correlation)])
 
 
 def _tell_ignored(ignore: IgnoreList) -> None:
     for entry, hits in sorted(ignore.counts.items()):
         print(printable(f"note: {hits} hit(s) ignored by {entry!r}"), file=sys.stderr)
+
+
+def _tell_uncounted(watch: CorrelationWatch) -> None:
+    if watch.untimed:
+        print(f"warning: {watch.untimed} matching request(s) have no time and were left out of correlation rules",
+              file=sys.stderr)
+    if watch.dropped:
+        print(f"warning: correlation rules had too much to remember and gave up {watch.dropped} group(s) early",
+              file=sys.stderr)
 
 
 def _log_options(args) -> dict:
@@ -127,6 +138,7 @@ def _cmd_follow(args) -> int:
     except KeyboardInterrupt:
         pass
     _tell_ignored(options["ignore"])
+    _tell_uncounted(live.correlations)
     if live.unparsed_lines:
         print(f"warning: {live.unparsed_lines} line(s) in an unknown format were not analysed", file=sys.stderr)
         if not live.parsed_lines:
@@ -154,6 +166,7 @@ def _cmd_logs(args) -> int:
     findings = [f for f in analyzer.summary() if f.severity >= args.min_severity]
     _emit(findings, args.json)
     _tell_ignored(options["ignore"])
+    _tell_uncounted(analyzer.correlations)
     if not args.json and findings:
         print("\nTop offenders (by attack hits):")
         for ip, hits in analyzer.top_offenders():

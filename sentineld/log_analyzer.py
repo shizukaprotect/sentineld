@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence, Set, Union
 
+from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList
 from .log_formats import Network, client_address, parse_json, parse_networks, parse_time, split_request
 from .logins import LoginWatch
@@ -164,7 +165,7 @@ class LogAnalyzer:
         login_window_seconds: int = 21_600,
         login_failures: int = 20,
         trusted_proxies: Iterable[str] = (),
-        rules: Iterable[Rule] = (),
+        rules: Iterable[Union[Rule, Correlation]] = (),
         score_threshold: Optional[int] = None,
         sensitivity: int = DEFAULT_SENSITIVITY,
         ignore: Optional[IgnoreList] = None,
@@ -177,7 +178,13 @@ class LogAnalyzer:
         self.enum_distinct_paths = enum_distinct_paths
         self.enum_404_threshold = enum_404_threshold
         self.max_paths = max(max_paths, enum_distinct_paths)     # remembered per address
-        self._rules = tuple(rules)
+        given = tuple(rules)
+        correlations = [r for r in given if isinstance(r, Correlation)]
+        plain = dict.fromkeys(r for r in given if isinstance(r, Rule))
+        # A correlation needs its rules, also when it was passed without them.
+        plain.update({replace(r, alert=False): None for c in correlations for r in c.rules if r not in plain})
+        self._rules = tuple(plain)
+        self.correlations = CorrelationWatch(correlations)
         self._ignore = ignore
         self._proxies = parse_networks(trusted_proxies)
         self._logins = LoginWatch(login_window_seconds, login_failures)
@@ -214,8 +221,10 @@ class LogAnalyzer:
 
         new += self._kept(ev, self._check_user_agent(ev))
         new += self._check_payloads(ev, st)
-        new += self._check_rules(ev, st)
+        matched = [r for r in self._rules if r.matches(ev)]
+        new += self._check_rules(ev, st, matched)
         new += self._kept(ev, self._check_score(ev, new))
+        new += self._kept(ev, self._check_correlations(ev, set(matched)))
         new += self._kept(ev, self._check_burst(ev, st))
         new += self._kept(ev, self._check_logins(ev))
         self.findings += new
@@ -255,12 +264,24 @@ class LogAnalyzer:
                 new.append(f)
         return new
 
-    def _check_rules(self, ev: LogEvent, st: _IpState) -> List[Finding]:
+    def _check_rules(self, ev: LogEvent, st: _IpState, matched: List[Rule]) -> List[Finding]:
         """Detection rules that the user supplied (see :mod:`sentineld.sigma`)."""
-        hits = [r for r in self._rules if r.matches(ev)]
-        found = self._kept(ev, [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}") for r in hits])
+        found = self._kept(ev, [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}")
+                                for r in matched if r.alert])
         st.attack_hits += len(found)
         return found
+
+    def _check_correlations(self, ev: LogEvent, matched: Set[Rule]) -> List[Finding]:
+        """Rules about several requests (see :mod:`sentineld.correlation`)."""
+        new = []
+        for rule, counted, group in self.correlations.feed(ev, matched):
+            f = self._find(ev, "sigma", rule.technique, rule.severity,
+                           f"Rule: {rule.title} ({counted}{'; ' if group else ''}{group})")
+            f.evidence = group[:120]
+            if "c-ip" not in rule.group_by:     # about many addresses, not about the last one
+                f.where, f.tags = "aggregate", []
+            new.append(f)
+        return new
 
     def _check_score(self, ev: LogEvent, found: List[Finding]) -> List[Finding]:
         """What the findings of this one request add up to (see :mod:`sentineld.scoring`)."""

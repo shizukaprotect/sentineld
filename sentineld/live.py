@@ -20,6 +20,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Tuple
 
+from .correlation import CorrelationWatch
 from .log_analyzer import LogAnalyzer
 
 _MAX_LINE = 1_000_000
@@ -51,6 +52,10 @@ class LiveAnalyzer:
         self.max_sources = max(1, max_sources)
         self.idle_after, self.repeat_after = idle_after, repeat_after
         self.parsed_lines = self.unparsed_lines = 0
+
+    @property
+    def correlations(self) -> CorrelationWatch:
+        return self._analyzer.correlations
 
     def feed(self, line: str) -> List[Dict[str, Any]]:
         ev = self._analyzer.parse(line)
