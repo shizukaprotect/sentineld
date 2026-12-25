@@ -247,13 +247,13 @@ Ayar yapılırken bakılmayan açık veri, `MEDIUM` ve üstü:
 
 | HttpParams veri seti | Değer | Yakalanan |
 |---|---:|---:|
-| SQL enjeksiyonu | 10.852 | %93,6 |
-| XSS | 532 | %70,9 |
-| Komut enjeksiyonu | 89 | %64,0 |
+| SQL enjeksiyonu | 10.852 | %95,7 |
+| XSS | 532 | %72,9 |
+| Komut enjeksiyonu | 89 | %66,3 |
 | Dizin gezme | 290 | %50,7 |
 | Sıradan değerler | 19.304 | 0 yanlış alarm |
 
-Türkçe bir JavaScript eğitiminin 5.000 paragrafında yanlış alarm oranı %0,08, kod örnekleri de dahilken %1,36. Bu
+Türkçe bir JavaScript eğitiminin 5.000 paragrafında yanlış alarm oranı %0,08, kod örnekleri de dahilken %1,38. Bu
 sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar: [`benchmarks/`](benchmarks/README.md) (İngilizce).
 
 <a id="sinirlar"></a>

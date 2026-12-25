@@ -248,13 +248,13 @@ Public data that was not looked at while tuning, at `MEDIUM` and above:
 
 | HttpParams data set | Values | Found |
 |---|---:|---:|
-| SQL injection | 10,852 | 93.6% |
-| XSS | 532 | 70.9% |
-| Command injection | 89 | 64.0% |
+| SQL injection | 10,852 | 95.7% |
+| XSS | 532 | 72.9% |
+| Command injection | 89 | 66.3% |
 | Path traversal | 290 | 50.7% |
 | Ordinary values | 19,304 | 0 false alarms |
 
-On 5,000 paragraphs of a Turkish JavaScript tutorial, 0.08% raised a false alarm, or 1.36% with code samples included.
+On 5,000 paragraphs of a Turkish JavaScript tutorial, 0.08% raised a false alarm, or 1.38% with code samples included.
 There is no production traffic in these numbers. Method, more data and what is missed: [`benchmarks/`](benchmarks/README.md).
 
 <a id="limits"></a>
