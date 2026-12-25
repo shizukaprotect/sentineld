@@ -30,6 +30,10 @@
 - `sentineld response FILE` and `scan_response`: what a response that you saved gives away.
   Database errors, stack traces, debug pages, directory listings, server-side source and
   private keys. Quoted in a code sample they are LOW, except for keys.
+- `--ignore "sqli/quote_comment path=/search param=q"` and `--ignore-file` for `scan` and `logs`
+  leave out a hit that you know to be harmless. An unknown technique or an entry that can
+  never apply is an error, and the number of ignored hits is shown. The same attack in another
+  parameter is still reported. In Python: `IgnoreList`.
 - With these signatures, scanning handles about a third fewer values per second.
 
 ## 1.3.0

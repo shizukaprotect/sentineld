@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
+from .exceptions import IgnoreList
 from .log_formats import Network, client_address, parse_json, parse_networks, parse_time, split_request
 from .logins import LoginWatch
 from .scoring import DEFAULT_SENSITIVITY, check_settings, score_findings
@@ -96,6 +97,7 @@ class _IpState:
     status_404: int = 0
     total: int = 0
     attack_hits: int = 0
+    ignored: set = field(default_factory=set)     # sums already counted as ignored
 
 
 def _unescape(value: str) -> str:
@@ -165,6 +167,7 @@ class LogAnalyzer:
         rules: Iterable[Rule] = (),
         score_threshold: Optional[int] = None,
         sensitivity: int = DEFAULT_SENSITIVITY,
+        ignore: Optional[IgnoreList] = None,
     ):
         if score_threshold is not None:
             check_settings(score_threshold, sensitivity)
@@ -175,6 +178,7 @@ class LogAnalyzer:
         self.enum_404_threshold = enum_404_threshold
         self.max_paths = max(max_paths, enum_distinct_paths)     # remembered per address
         self._rules = tuple(rules)
+        self._ignore = ignore
         self._proxies = parse_networks(trusted_proxies)
         self._logins = LoginWatch(login_window_seconds, login_failures)
         self._state: dict[str, _IpState] = defaultdict(_IpState)
@@ -208,14 +212,17 @@ class LogAnalyzer:
         if ev.status == 404:
             st.status_404 += 1
 
-        new += self._check_user_agent(ev)
+        new += self._kept(ev, self._check_user_agent(ev))
         new += self._check_payloads(ev, st)
         new += self._check_rules(ev, st)
-        new += self._check_score(ev, new)
-        new += self._check_burst(ev, st)
-        new += self._check_logins(ev)
+        new += self._kept(ev, self._check_score(ev, new))
+        new += self._kept(ev, self._check_burst(ev, st))
+        new += self._kept(ev, self._check_logins(ev))
         self.findings += new
         return new
+
+    def _kept(self, ev: LogEvent, findings: List[Finding]) -> List[Finding]:
+        return self._ignore.keep(findings, ev.path) if self._ignore and findings else findings
 
     def _check_user_agent(self, ev: LogEvent) -> List[Finding]:
         ua_l = (ev.ua or "").lower()
@@ -232,12 +239,13 @@ class LogAnalyzer:
         """Attack signatures in path/query, referer or user-agent."""
         new: List[Finding] = []
         if not ev.method and ev.path not in ("", "-"):
-            new.append(self._find(ev, "recon", "malformed_request", Severity.LOW,
-                                  "Request line is not valid HTTP — protocol probe or fuzzer."))
+            new += self._kept(ev, [self._find(ev, "recon", "malformed_request", Severity.LOW,
+                                              "Request line is not valid HTTP — protocol probe or fuzzer.")])
         for where, value in (("path", ev.path), ("referer", ev.referer), ("user-agent", ev.ua)):
             if not value or value == "-":
                 continue
-            for f in (scan_target if where == "path" else scan_payload)(value, where):
+            for f in (scan_target(value, where, self._ignore) if where == "path"
+                      else self._kept(ev, scan_payload(value, where))):
                 # Raw bytes in a malformed line are not evasion of anything.
                 if where == "path" and not ev.method and f.category == "evasion":
                     continue
@@ -250,8 +258,9 @@ class LogAnalyzer:
     def _check_rules(self, ev: LogEvent, st: _IpState) -> List[Finding]:
         """Detection rules that the user supplied (see :mod:`sentineld.sigma`)."""
         hits = [r for r in self._rules if r.matches(ev)]
-        st.attack_hits += len(hits)
-        return [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}") for r in hits]
+        found = self._kept(ev, [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}") for r in hits])
+        st.attack_hits += len(found)
+        return found
 
     def _check_score(self, ev: LogEvent, found: List[Finding]) -> List[Finding]:
         """What the findings of this one request add up to (see :mod:`sentineld.scoring`)."""
@@ -320,7 +329,13 @@ class LogAnalyzer:
                 f"{ip} produced {st.status_404} × 404 — brute-force/fuzzing pattern.",
                 where="aggregate", evidence=ip, tags=[f"ip:{ip}"],
             ))
-        return out
+        if not self._ignore or st is None:
+            return out
+        # This is asked again and again; one address is one ignored hit.
+        fresh = [f for f in out if f.technique not in st.ignored]
+        kept = self._ignore.keep(fresh)
+        st.ignored.update(f.technique for f in fresh if f not in kept)
+        return kept
 
     def forget(self, ip: str) -> None:
         """Drop what is remembered about an address, except its refused logins: these

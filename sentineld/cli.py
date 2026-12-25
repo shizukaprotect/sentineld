@@ -2,9 +2,9 @@
 Command-line interface for sentineld.
 
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
-                   [--sigma RULES] [--score]
+                   [--sigma RULES] [--score] [--ignore ENTRY]
     sentineld panel [--log ACCESS_LOG] [--port N]
-    sentineld scan "GET" "/path?x=..." [--body STR] [--score]
+    sentineld scan "GET" "/path?x=..." [--body STR] [--score] [--ignore ENTRY]
     sentineld response FILE
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
     sentineld sentry --ports 23,2323,3389 [--host 127.0.0.1]
@@ -32,6 +32,7 @@ from .sigma import load_rules
 from .scoring import DEFAULT_SENSITIVITY, DEFAULT_THRESHOLD, SENSITIVITIES, score_findings
 from .signatures import Severity, scan_request
 from .log_analyzer import LogAnalyzer
+from .exceptions import IgnoreList, read_entries
 from .host_scan import scan_host
 from .live import LiveAnalyzer, follow
 from .net_sentry import NetSentry
@@ -85,10 +86,23 @@ def _score_settings(args):
     return threshold if asked else None, args.sensitivity or DEFAULT_SENSITIVITY
 
 
+def _ignore_list(args, rules=()) -> IgnoreList:
+    entries = list(args.ignore or [])
+    for path in args.ignore_file or []:
+        entries += read_entries(path)
+    return IgnoreList(entries, sigma=[r.technique for r in rules])
+
+
+def _tell_ignored(ignore: IgnoreList) -> None:
+    for entry, hits in sorted(ignore.counts.items()):
+        print(printable(f"note: {hits} hit(s) ignored by {entry!r}"), file=sys.stderr)
+
+
 def _log_options(args) -> dict:
     threshold, sensitivity = _score_settings(args)
+    rules = _sigma_rules(args.sigma)
     return {"score_threshold": threshold, "sensitivity": sensitivity,
-            "rules": _sigma_rules(args.sigma),
+            "rules": rules, "ignore": _ignore_list(args, rules),
             "burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
             "login_window_seconds": args.login_window, "login_failures": args.login_failures,
             "trusted_proxies": args.trusted_proxy or []}
@@ -96,7 +110,8 @@ def _log_options(args) -> dict:
 
 def _cmd_follow(args) -> int:
     """Report each finding as soon as its line arrives, one per output line."""
-    live = LiveAnalyzer(**_log_options(args))
+    options = _log_options(args)
+    live = LiveAnalyzer(**options)
     alerted = False
     try:
         for line in _stdin() if args.access_log == "-" else follow(args.access_log):
@@ -111,6 +126,7 @@ def _cmd_follow(args) -> int:
                 print("warning: a line in an unknown format was not analysed", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         pass
+    _tell_ignored(options["ignore"])
     if live.unparsed_lines:
         print(f"warning: {live.unparsed_lines} line(s) in an unknown format were not analysed", file=sys.stderr)
         if not live.parsed_lines:
@@ -121,7 +137,8 @@ def _cmd_follow(args) -> int:
 def _cmd_logs(args) -> int:
     if args.follow:
         return _cmd_follow(args)
-    analyzer = LogAnalyzer(**_log_options(args))
+    options = _log_options(args)
+    analyzer = LogAnalyzer(**options)
     if args.access_log == "-":
         src = _stdin()
     else:
@@ -136,6 +153,7 @@ def _cmd_logs(args) -> int:
               file=sys.stderr)
     findings = [f for f in analyzer.summary() if f.severity >= args.min_severity]
     _emit(findings, args.json)
+    _tell_ignored(options["ignore"])
     if not args.json and findings:
         print("\nTop offenders (by attack hits):")
         for ip, hits in analyzer.top_offenders():
@@ -162,7 +180,9 @@ def _cmd_scan(args) -> int:
         if ":" in h:
             k, v = h.split(":", 1)
             headers[k.strip()] = v.strip()
-    found = scan_request(args.method, args.path, headers, args.body)
+    ignore = _ignore_list(args)
+    found = scan_request(args.method, args.path, headers, args.body, ignore)
+    _tell_ignored(ignore)
     findings = [f for f in found if f.severity >= args.min_severity]
     threshold, sensitivity = _score_settings(args)
     if threshold is None:
@@ -252,9 +272,15 @@ def build_parser() -> argparse.ArgumentParser:
     scoring.add_argument("--sensitivity", type=int, choices=SENSITIVITIES,
                          help="signs that count: 1 MEDIUM and above, 2 also LOW signs of an attack, "
                               f"3 all (default {DEFAULT_SENSITIVITY}); implies --score")
+    ignoring = argparse.ArgumentParser(add_help=False)
+    ignoring.add_argument("--ignore", action="append", metavar="ENTRY",
+                          help="a known harmless hit, e.g. \"sqli/quote_comment path=/search param=q\"; "
+                               "path= and param= are optional (repeatable)")
+    ignoring.add_argument("--ignore-file", action="append", metavar="FILE",
+                          help="file with one such entry per line, # for comments (repeatable)")
     sub = p.add_subparsers(dest="command", required=True)
 
-    pl = sub.add_parser("logs", parents=[common, scoring], help="analyze a web access log (Common, Combined or JSON)")
+    pl = sub.add_parser("logs", parents=[common, scoring, ignoring], help="analyze a web access log (Common, Combined or JSON)")
     pl.add_argument("access_log", help="path to access log, or - for stdin")
     pl.add_argument("--follow", action="store_true",
                     help="keep reading and report findings as they happen (with --json, one object per line)")
@@ -276,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("--trusted-proxy", action="append", metavar="CIDR", help="as for logs")
     pw.set_defaults(func=_cmd_panel)
 
-    ps = sub.add_parser("scan", parents=[common, scoring], help="scan a single request")
+    ps = sub.add_parser("scan", parents=[common, scoring, ignoring], help="scan a single request")
     ps.add_argument("method")
     ps.add_argument("path")
     ps.add_argument("--body")
