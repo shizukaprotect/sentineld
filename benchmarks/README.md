@@ -41,7 +41,12 @@ Later, a parameter that starts with a single `../` became `MEDIUM`. Rescoring ga
 false positive on any benign set (55,000 values), 95.2% recall on the bundled holdout, and
 36 more of 10,000 Fwaf bad queries. The HttpParams results stayed the same.
 
+The signatures added after 1.3.0 were measured again on every set that can be rebuilt from
+its source; see [After 1.3.0](#after-130). Those are the numbers that the main README quotes.
+
 ## Results
+
+### 1.2.0
 
 1.1.0 before and after the change, value mode, threshold `MEDIUM`.
 
@@ -88,7 +93,42 @@ The last row went up because that list contains scanner traffic (`union select`,
 `|ping -n 1`, `|id|`, `/.svn/entries`). Read by hand, the flagged values all looked
 like probes, so it is not a clean measure of false positives.
 
-**Speed.** On the bundled holdout about 47,000 → 16,000 values per second on one
+### After 1.3.0
+
+Before and after the signatures added since 1.3.0, same mode and threshold, both scored on
+the same values. "Before" is commit `a4a6aa3`: 1.3.0 and the rule for a single `../`.
+
+| Attack list | n | recall | classified |
+|---|---:|---:|---:|
+| Bundled corpus, dev | 183 | 98.4% → 98.9% | 97.8% → 98.4% |
+| **Bundled corpus, holdout** | 124 | 95.2% → **95.2%** | 95.2% → 95.2% |
+| HttpParams SQLi | 10852 | 93.6% → 95.7% | 93.6% → 95.7% |
+| HttpParams XSS | 532 | 70.9% → 72.9% | 70.9% → 72.9% |
+| HttpParams command injection | 89 | 64.0% → 64.0% | 60.7% → 60.7% |
+| HttpParams traversal | 290 | 50.7% → 50.7% | 50.7% → 50.7% |
+| Fwaf bad queries, mixed | 10000 | 56.1% → 61.2% | no class given |
+
+| Benign list | n | false positives | at `HIGH`+ | any severity |
+|---|---:|---:|---:|---:|
+| Bundled corpus, holdout | 103 | 1.0% → 1.0% | 1.0% → 1.0% | 20.4% → 20.4% |
+| HttpParams benign values | 19304 | 0% → 0% | 0% → 0% | 0% → 0% |
+| Browser user agents | 10000 | 0.01% → 0.01% | 0.01% → 0.01% | 0.14% → 0.14% |
+| MDN tutorials, text paragraphs | 5000 | 0.02% → 0.02% | 0.02% → 0.02% | 3.3% → 3.3% |
+| MDN tutorials, with code | 5000 | 0.50% → 0.50% | 0.50% → 0.50% | 15.6% → 15.6% |
+| Turkish JavaScript tutorial, text | 5000 | 0.08% → 0.08% | 0.08% → 0.08% | 4.2% → 4.2% |
+| Turkish JavaScript tutorial, with code | 5000 | 1.36% → 1.38% | 1.36% → 1.36% | 7.1% → 7.1% |
+| You Don't Know JS, with code | 5000 | 0.08% → 0.08% | 0.08% → 0.08% | 8.5% → 8.5% |
+| Fwaf "good" queries | 20000 | 0.17% → 0.31% | 0.15% → 0.15% | 1.6% → 1.7% |
+
+The "good" queries that are new are all requests for a database file, such as
+`/sql/defaults.sql`. The "good" queries and the user agents were drawn from the whole list,
+not from the "test" half as above, and the MDN rows use `files/en-us/learn_web_development`,
+so compare these rows only with themselves. The public attack lists marked "test" were not
+measured again: which files and which half went into them was not recorded.
+
+### Speed
+
+On the bundled holdout about 47,000 → 16,000 values per second on one
 core of a shared two-core machine, so roughly three times slower. Timings on that
 machine vary by tens of percent. 100 KB of a repeated hostile fragment took under
 0.3 s for every fragment and combination tried.
@@ -111,10 +151,10 @@ machine vary by tens of percent. 100 KB of a repeated hostile fragment took unde
 - **Quoting an attack.** "What does ' OR 1=1 mean" is flagged.
 - **Plain internal URLs.** `http://localhost/admin` and private addresses are only
   `LOW`, because development callbacks look identical.
-- **Bare commands.** `id` or `ping -i 30 host` with no shell separator, quote-split
-  names (`c'a't`), and `; ps aux` are missed.
-- **SQL.** `generate_series` and heavy-query delays, `make_set`, `iif`, and stacked
-  `begin … end` are missed, as are single probe characters such as `'`.
+- **Bare commands.** `id` or `ping -i 30 host` with no shell separator, and `; ps aux`,
+  are missed.
+- **SQL.** Heavy-query delays other than `generate_series`, and stacked `begin … end`, are
+  missed, as are single probe characters such as `'`.
 - **Single `../`** outside a parameter, or before an image, style or script; unusual absolute paths, doubled-percent encodings (`%%32%%66`) and
   base64-wrapped payloads are missed.
 - **Remote file inclusion** and browser-specific historical XSS are not covered.
@@ -137,6 +177,6 @@ Not included here; clone them and pass the files to `--external`.
 | getify/You-Dont-Know-JS | `7a83c851` | benign tuning text (0.08% false positives after, 21.36% before; n=5000) |
 
 Lists were de-duplicated, merged per class and randomly sampled down to the sizes
-shown. Markdown was split into paragraphs of more than 20 characters with line
+shown. Markdown was split at blank lines into paragraphs of more than 20 characters with line
 breaks replaced by spaces; "text" rows drop paragraphs containing `<`, `>`, `{`, `}`,
 `$(` or a code fence.
