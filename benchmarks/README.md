@@ -93,6 +93,12 @@ core of a shared two-core machine, so roughly three times slower. Timings on tha
 machine vary by tens of percent. 100 KB of a repeated hostile fragment took under
 0.3 s for every fragment and combination tried.
 
+Since then a signature runs only if the value contains some text that it cannot match
+without. The findings are the same. Compared with the same signatures without that check
+and with 1.3.0 (`a4a6aa3`), values per second on the bundled holdout rose 2.9 and 1.5 times, on the
+HttpParams values 3.4 and 2.0 times, and on Turkish tutorial paragraphs 2.7 and 1.6 times
+(processor time, median of 24 alternating rounds).
+
 ## Read these numbers with care
 
 - The same author wrote the bundled corpus and the signatures. The holdout was not

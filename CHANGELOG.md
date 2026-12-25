@@ -38,7 +38,8 @@
   `timespan`. Rules they refer to by name or id stay silent unless `generate` is set. Only `gt`
   and `gte` conditions; what is not supported is named and skipped. Memory is bounded, and a
   warning tells when that cost something.
-- With these signatures, scanning handles about a third fewer values per second.
+- Scanning is faster than in 1.3.0 although there are more signatures: most of them run only
+  on a value that contains something they need.
 
 ## 1.3.0
 
