@@ -366,6 +366,34 @@ class _SplitCommand:
         return next((m for m in self._WORD.finditer(text) if self._NOISE.sub("", m.group()) in self._commands), None)
 
 
+class _Containing:
+    """A pattern that cannot match unless the text contains one of the strings in *any_of*
+    (separated by "|"), which is much quicker to find out."""
+
+    def __init__(self, any_of: str, pattern: str):
+        self.any_of = any_of.split("|")
+        self.pattern = re.compile(pattern)
+
+    def search(self, text: str):
+        for t in self.any_of:
+            if t in text:
+                return self.pattern.search(text)
+        return None
+
+
+class _FilledCommand(_SplitCommand):
+    """The same with something inside the word that expands to nothing: c$*at, wh${x}oami,
+    who$()ami, and ^ in a Windows shell (p^ower^shell)."""
+
+    _FILL = r"(?:\$(?:[*?!\d-]|\{[a-z_@*]\w{0,20}\}|\(\s?\))|``|\^)"
+    _WORD = re.compile(r"(?<![\w$^`])(?:" + _FILL + r")?[a-z]{1,10}(?:" + _FILL + r"[a-z]{1,10}){1,8}(?![\w^`])|(?<![\w$^`])[a-z]{2,10}(?:\$\(\s?\)|``)(?=\s)"
+                       r"|(?<![\w$^`])" + _FILL + r"[a-z]{2,10}(?![\w^`])")
+    _NOISE = re.compile(_FILL)
+
+    def search(self, text: str):
+        return super().search(text) if "$" in text or "^" in text or "``" in text else None
+
+
 # (technique, matcher with .search(), severity, description)
 #
 # Keep every pattern linear: no unbounded quantifier may be followed by one that
@@ -547,6 +575,27 @@ _CMD_PHRASE = (r"(?:sleep\s+\d|ping\s+(?:\d|[\w-]{1,60}\.\w)|net\s+(?:user|view|
              r"|echo\s[^;|&<>\n]{1,80}>|echo\s?(?:\$|[\w'\"]{1,40}\$\()|cat\s+[\w./-]{1,80}\.(?:php|conf|ini|env|txt|sh|py|log)\b)")
 _CMD = r"(?:" + _CMD_PATH + r"\w|" + _CMD_STRONG + r"|" + _CMD_PHRASE + r"|" + _CMD_WORD + _CMD_ARGS + r")"
 
+# What a command follows: a separator, or the start of the value where it is the whole value.
+# Not a bracket or backtick by itself: a manual writes (git -C dir) and `python -c "..."`.
+_CHAIN = r"(?:[;|&]|\$\(|=\s?`)\s*"
+_ALONE = r"(?:^|[=;|&]|\$\(|=\s?`)\s*"
+_WRAPPER = (r"(?:sudo|doas|nohup|setsid|strace|ltrace|xargs|env|timeout\s\d{1,6}[smhd]?|stdbuf\s-\w{1,4}"
+            r"|(?:ba|da|z|k)?sh\s-\w{0,4}c)")
+_WEAK_WRAPPER = r"(?:command|builtin|exec|eval|time|nice)"       # also ordinary words
+_OPTIONS = r"(?:\s-[\w-]{1,20}(?:\s\d{1,6}|\sroot)?){0,3}"
+# Programs that say little on their own, but not after a separator and with an option or a path.
+_TOOL = (r"(?:tac|nl|less|more|od|xxd|strings|rev|sort|uniq|cut|paste|tr|fold|comm|diff|g?awk|sed|[ef]?grep|find|locate|cp|mv|ln|dd|tee|tar|g?zip|unzip"
+         r"|gunzip|base(?:32|64)|openssl|vim?|nano|gdb|gcc|git|docker|kubectl|crontab|useradd|adduser|usermod|passwd|chown|chattr|mount"
+         r"|kill(?:all)?|pkill|reboot|systemctl|service|journalctl|df|du|free|lsof|ss|ip|route|mysql(?:dump)?|psql|ssh|scp|sftp|rsync|telnet"
+         r"|socat|tcpdump|nmap|node|lua|java|apt(?:-get)?|yum|apk|pip3?|npm|printf|stat|mkdir)")
+_TOOL_ARG = r"\s+(?:--?[a-z][\w-]{0,30}(?:$|[\s=;|&)`'\"/.\d])|/(?:$|[\s;|&*?]|(?:etc|home|tmp|var|usr|opt|root|proc|dev|s?bin|srv|mnt|media|boot|lib|sys|app|www|data)\b)|~/|\.{1,2}/|\$[\w({]|'?\$?\{?\bbegin\s?\{)"
+_REPORTER = r"(?:printenv|lscpu|lsblk|dmesg|lsof|lsb_release|sestatus|getent|hostnamectl|pstree|mkfifo)"
+_INTERPRETER = (r"(?:(?:python[23]?(?:\.\d{1,2})?|pypy3?)\s(?:-\w\s)?-c|(?:perl|ruby|lua|node(?:js)?)\s(?:-\w{1,8}\s)?-\w{0,3}e|php\s(?:-\w\s)?-r"
+                r"|(?:ba|da|z|k)?sh\s-\w{0,4}c|busybox\s\w{2,10})")
+
+_SPLIT_NAMES = ("whoami", "wget", "curl", "ifconfig", "ipconfig", "uname", "netstat", "nslookup", "powershell", "pwsh", "bash",
+                "cat", "passwd", "chmod", "python", "python3", "perl", "nc", "ncat", "ping", "sudo", "sleep")
+
 _CMDI = [
     ("shell_metachars",
      re.compile(r"(?:;|\||&&|&\s|(?:^|=)&|=`)\s*" + _CMD + r"|&\s*" + _CMD_STRONG + r"|=\s?`" + _CMD_WORD + r"\b[^`]{0,200}`|(?<![\w\s])[|;]\s?id\s?[|;]"
@@ -564,8 +613,7 @@ _CMDI = [
      re.compile(r"\$\{?ifs\b|\(\)\s*\{\s*:\s*;?\s*\}\s*;"), Severity.HIGH,
      "Shell expansion trick (${IFS}, Shellshock function)."),
     ("split_command",
-     _SplitCommand("whoami", "wget", "curl", "ifconfig", "ipconfig", "uname", "netstat", "nslookup", "powershell", "pwsh", "bash",
-                   "cat", "passwd", "chmod", "python", "python3", "perl", "nc", "ncat", "ping", "sudo", "sleep"),
+     _SplitCommand(*_SPLIT_NAMES),
      Severity.HIGH, "Command name broken up with quotes or backslashes."),
     ("shell_glob",
      re.compile(r"(?:^|[\s=;|&(])/[\w?]{0,8}\?\?[\w?]{0,8}/[\w?]{0,12}\?[\w?]{0,12}(?:$|[\s;|&])"
@@ -592,8 +640,80 @@ _CMDI = [
      re.compile(r"(?<![.\w])(?:system|shell_exec|passthru|popen|proc_open|exec)\s*\(\s*['\"$](?!\s*\))"
                 r"|\bphpinfo\s*\(\s*\)|<\?php\s|\bos\.(?:system|popen)\s*\(|\bruntime\.getruntime\s*\("),
      Severity.MEDIUM, "Server-side code calling a shell."),
+    ("split_command", _FilledCommand(*_SPLIT_NAMES), Severity.HIGH, "Command name broken up with empty expansions."),
+    ("newline_command",
+     _Containing("\n|\r", r"^\S{0,300}[ ]?[\r\n]\s*(?:" + _TOOL + _TOOL_ARG + r"|" + _WRAPPER + r"\s+" + _CMD + r"|" + _REPORTER + r"\s*(?:$|[\r\n;|&])|ps\s+(?:aux|ax|-?ef)\b)"),
+     Severity.HIGH, "Line break followed by a shell command."),
+    ("chained_tool",
+     re.compile(_CHAIN + r"(?:" + _TOOL + _TOOL_ARG + r"|" + _REPORTER + r"(?:\s+-|\s*(?:$|[;|&)`]))|ps\s+(?:aux|ax|-?ef)\b|kill\s+-\d"
+                r"|(?:nc|telnet)\s+(?:\d{1,3}(?:\.\d{1,3}){3}|[\w.-]{3,80}\s\d{2,5})\b|(?:systemctl|service)\s(?:start|stop|restart|status|disable)\b|ip\s(?:a|addr|link|route)\b"
+                r"|(?:w|who|last|date|hostname|df|users|groups|env|history|jobs)\s?(?:&&|\|\||;\s?(?:\#|cat\b|ls\b|id\b|whoami\b|uname\b)))"),
+     Severity.HIGH, "Separator followed by a system tool with an option or a path."),
+    ("wrapped_command",
+     _Containing("sudo|doas|nohup|setsid|trace|xargs|env|timeout|stdbuf|sh -|command|builtin|exec|eval|time|nice|=|'|\"", _ALONE + _WEAK_WRAPPER + r"\s+(?:" + _CMD_STRONG + r"|(?:ba|da|z|k)?sh\s-\w{0,4}c)|" + _ALONE + _WRAPPER + _OPTIONS + r"\s+['\"]?(?:" + _WRAPPER + r"\s+['\"]?)?(?:" + _CMD_PATH + r"\w|" + _CMD_STRONG
+                + r"|" + _CMD_PHRASE + r"|" + _CMD_WORD + r"(?:\s+[-/]|\s?['\"]?\s?(?:$|[;|&\#)]))|(?:nc|telnet)\s[\w.-]{3,80}\s\d)"
+                r"|[;|]\s?(?:\w{1,20}=\S{0,40}\s+" + _CMD_STRONG + r"|'" + _CMD_STRONG + r"'|\"" + _CMD_STRONG + r"\")"),
+     Severity.HIGH, "Command run through another program (sudo, env, xargs, sh -c)."),
+    ("inline_code", _Containing(r"python|pypy|perl|ruby|lua|node|php|sh -|busybox", _ALONE + _INTERPRETER + r"\s?(?:['\"$]|\S{1,40}[(;])"), Severity.HIGH,
+     "Interpreter given its program on the command line."),
+    ("pipe_to_shell",
+     re.compile(r"\|\s?(?:sudo\s)?" + _CMD_PATH + r"?(?:(?:ba|da|z|k)?sh|iex)\s?(?:-\s?)?(?:$|[;&\#)`'\"])"
+                r"|\b(?:curl|wget|echo|cat|printf)\s[^|]{1,200}\|\s?(?:sudo\s)?(?:python[23]?|perl|php|ruby|node)\s?(?:-\s?)?(?:$|[;&\#)])"
+                r"|\bbase(?:64|32)\s(?:-d|--decode)\b[^|]{0,80}\|\s?\w"),
+     Severity.HIGH, "Output piped into a shell or interpreter."),
+    ("variable_command",
+     _Containing(r"$|alias", r"(?:^|[=;&|])\s?(?P<var>[a-z_]\w{0,15})=[^\s;&|=]{1,60}\s?(?:;|&&)[^\r\n]{0,200}?(?:;|&&|\|)\s?\$\{?(?P=var)\}?(?:[$\s;&|]|$)"
+                r"|(?:^|[=;&|])\s?(?P<one>[a-z_]\w{0,15})=[^\s;&|=]{1,60}\s?(?:;|&&)\s?\$\{?(?P=one)\}?(?:[$\s;&|]|$)"
+                r"|\balias\s(?:-\w{1,5}\s)?(?P<alias>[\w.-]{1,20})=[^\s;&|]{1,60}\s?(?:;|&&?|\|\|)\s?(?P=alias)\b"
+                r"|(?:^|[\s=;|&(])\$'(?:\\[0-7]{2,3}|[a-z/]){2,40}'(?:$|[\s;|&)])"
+                r"|\$\{(?:path|home|pwd|shell|hostname|user|shellopts|bash\w{0,12}|ps[124])(?:\#\#|%%|:\s?-?\d|//)"),
+     Severity.HIGH, "Command put together from shell variables."),
+    ("command_substitution",
+     _Containing(r"$(|${|`", r"\$\(\s?<\s?[/~.\w]|\$\{\s?`\s?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r")\b[^`]{0,100}`\s?\}"
+                r"|\$\(\s?(?:printf|base64|xxd|rev|expr|awk|sed|grep|seq|sort|find|tr|hostname|date)\s[-+'\"\d/$]|\$\(\s?(?:hostname|date|pwd|uptime|printenv)\s?\)"
+                r"|`\s?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r"|hostname)\b[^`]{0,100}`\.[\w-]{1,60}\.\w"),
+     Severity.HIGH, "Command substitution $(...) / backticks."),
+    ("shell_glob",
+     _Containing(r"*|[|?", r"(?:^|[\s=;|&(<])/(?:(?:usr/)?s?bin|etc|proc|root)/[\w./-]{0,30}(?:\[[^\]\s/]{1,10}\]|\*\w|\w\*(?:$|[\s;|&])|\?\w{0,8}\?\w{0,8}(?:$|[\s;|&]))"
+                r"|(?:^|[\s=;|&(<])/(?:\[b\]in|b\[i\]n|bi\[n\]|\[e\]tc|e\[t\]c|et\[c\]|\[u\]sr|u\[s\]r|us\[r\])/|(?:^|[\s=;|&(])/\w{0,4}[?*]\w{0,4}/(?:cat|sh|bash|nc|id|ls|wget|curl|whoami|passwd|shadow)\b"),
+     Severity.HIGH, "Wildcards standing in for a command or file name."),
+    ("argument_injection",
+     _Containing(r"-exec|-ok|checkpoint-action|--use-|--to-|--upload-|--receive-|--rsh|proxycommand|localcommand|awk|gdb|vi|git", r"\bfind\s[^;|&]{1,120}\s-(?:exec(?:dir)?|ok(?:dir)?)\s|(?:^|[\s=])-exec(?:dir)?\s[\w/]{1,40}\s|--checkpoint-action\s?=\s?exec"
+                r"|--(?:use-compress-program|to-command|upload-pack|receive-pack|rsh)\s?=|-o\s?['\"]?(?:proxycommand|localcommand)\s?="
+                r"|\bg?awk\s[^;|&]{0,40}\{\s?system\s?\(|\b(?:gdb|vim?)\s[^;|&]{0,60}(?:-(?:ex|c)|\+)\s?[:'\"\\]{0,3}!|\bgit\s-c\s?\w{1,20}\.\w{1,30}=\S{0,40}!?"),
+     Severity.HIGH, "Program option that starts another command."),
+    ("command_value",
+     _Containing(r" |bin/", r"=\s?" + _CMD_PATH + r"[\w.-]{1,30}(?:$|\s)|(?:^|=)\s?(?:" + _CMD_PATH + r"[\w.-]{1,30}\s+\S|(?:ls|rm|chmod|chown|cp|mv|mkdir|ps|uname|ifconfig|netstat|df|du)\s+-[a-z0-9]{1,8}(?:$|\s)|chmod\s\+?[\dxs]{1,4}\s"
+                r"|(?:cat|tac|less|more|head|tail|nl|ls|rm|xxd|strings|touch|mkdir|dir)\s+(?:-\w{1,6}\s+)?(?:/(?:$|(?:etc|home|tmp|var|usr|opt|root|proc|dev|s?bin|srv|mnt|boot|lib|sys|app|www|data)\b)|~/|\.\./)"
+                r"|(?:curl|wget)\s+(?:-[\w-]{1,20}\s+){0,4}['\"]?(?:https?|ftp)://|(?:nc|ncat|telnet)\s(?:-\w{1,6}\s){0,3}\d{1,3}(?:\.\d{1,3}){3}\s\d"
+                r"|ping6?\s-[cniw]\s?\d{1,5}\s\S|ps\saux\b|cat\s\w[\w-]{0,40}\.(?:php|conf|ini|env|sh|log)\s?$|(?:dir|type|del)\s(?:/\w\s){0,3}[c-z]:\\)"),
+     Severity.MEDIUM, "Value that is a shell command itself."),
+    ("shell_construct",
+     _Containing(r"<<|{|do |then|>", r"\bcat\s?<<<?\s?['\"]?\w|(?:^|[\s=;|&])\{,(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r"\b)|[;|&]\s?\{\s(?:\w{1,16}=\S{0,40}\s)?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r")\s|(?:^|[;|&=])\s?(?:while|until)\s[^;]{1,80};\s?do\s[^\r\n]{1,200}?;\s?done\b"
+                r"|(?:^|[;|&=])\s?for\s\w{1,16}\sin\s[^;]{1,80};\s?do\s[^\r\n]{1,200}?;\s?done\b|(?:^|[;|&=])\s?if\s\[{1,2}\s[^;]{1,120}\]\s?;\s?then\s"
+                r"|(?:^|[\s;|&])>{1,2}\s?(?:/dev/null\s2>&1|/(?:var/www|tmp|etc|dev/shm)/[\w./-]{1,60}|~/\.\w)"),
+     Severity.HIGH, "Shell construct that runs a command (loop, here-string, redirection)."),
     ("reverse_shell_hint", re.compile(r"/dev/tcp/\d|/dev/tcp/[\w.-]{1,80}/\d|\bbash\s+-i\b|\bnc\s+-e\b|\bmkfifo\s"), Severity.CRITICAL,
      "Reverse-shell construction."),
+    ("reverse_shell_hint",
+     _Containing(r"socat|nc|netcat|/dev/|sh -i|pty.spawn", r"\bsocat\s[^;|&]{0,160}\b(?:exec|system):|\b(?:nc|ncat|netcat)(?:\.\w{1,12})?\s[^;|&]{1,80}\s-[a-z]{0,4}[ec]\s?\S|/dev/udp/[\w.-]{1,80}/\d"
+                r"|\b(?:ba|da|z|k)?sh\s-i\s?(?:[<>&|2]|$)|\bpty\.spawn\s?\(|\bexec\s\d{1,3}<>\s?/dev/"),
+     Severity.CRITICAL, "Reverse-shell construction."),
+    ("windows_command",
+     _Containing(r"%|if |cmd|wmic|schtasks|reg|rundll32|script|vssadmin|msiexec|powershell|pwsh", r"\bfor\s(?:/[dflr]\s){0,3}(?:\"[^\"]{0,60}\"\s|[a-z]:\\\S{0,60}\s)?%{1,2}~?[a-z]\s?in\s?\([^()]{0,80}\)\s?do\b"
+                r"|\bif\s(?:/i\s)?(?:not\s)?[^\s$(){]{1,60}\s(?:equ|neq|lss|leq|gtr|geq)\s\S{1,60}\s\S"
+                r"|\bif\s(?:/i\s)?(?:not\s)?[^\s$(){=]{1,60}\s?==\s?[^\s(){=]{1,60}\s\(?\s?@?(?:echo\s|goto\s|cmd\b|exit\s/b|set\s\w{1,30}=|ping\s|del\s|start\s|call\s:?\w{1,30}\s?$)"
+                r"|%\w{1,30}:~\s?-?\d|%comspec%|\bcmd(?:\.exe)?\s(?:/\w\s){0,3}/[ckr]\b|\bwmic\s(?:/\S{1,60}\s)?(?:process|os|useraccount|service|product|qfe|cpu)\b"
+                r"|\bschtasks(?:\.exe)?\s/(?:create|run|query)\b|\breg(?:\.exe)?\s(?:query|add|save|delete)\s\"?hk(?:lm|cu|ey_)|\brundll32(?:\.exe)?\s\S{1,80},"
+                r"|\b[cw]script(?:\.exe)?\s(?://\w{1,12}\s){0,3}\S{1,80}\.(?:vbs|js|wsf)\b|\bvssadmin(?:\.exe)?\sdelete\b|\bmsiexec(?:\.exe)?\s[^|;&]{0,40}https?:"
+                r"|(?:^|[;|&=])\s?(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w|[a-z]:\\|\"|iex|i[rw][rm]\b|\(|&)"
+                r"|\b(?:powershell|pwsh)(?:\.exe)?\s[^|;&]{0,80}-(?:nop\b|ep\sbypass|executionpolicy\sbypass|w(?:indowstyle)?\shidden|noprofile)"),
+     Severity.HIGH, "Windows batch or download command."),
+    ("windows_command",
+     _Containing(r"iwr|irm|curl.exe|frombase64|start-|stop-|get-|set-|remove-|copy-|add-mp|new-local|out-file", r"(?:^|[;|&=(])\s?(?:iwr|irm|curl\.exe)\s(?:-\w{1,20}\s)?['\"]?https?:|\bfrombase64string\s?\("
+                r"|(?:^|[;|&=])\s?(?:start-process|get-content|get-childitem|remove-item|set-executionpolicy|add-mppreference|set-mppreference|get-process|stop-process"
+                r"|copy-item|start-bitstransfer|get-wmiobject|get-ciminstance|new-localuser|out-file)\s(?:[-'\"$.~/]|[a-z]:|[\w-]{1,40}[.\\/])"),
+     Severity.MEDIUM, "PowerShell cmdlet that downloads or runs code."),
 ]
 
 _SEP = r"(?:[/\\]|0x2f|0x5c){1,4}"

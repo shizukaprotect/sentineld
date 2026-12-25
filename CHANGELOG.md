@@ -19,6 +19,11 @@
   pollution).
 - Commands broken up with quotes (`c'a't`), wildcards in place of names, Windows batch and
   download commands, fork bombs, and uploads of server-side scripts.
+- More command injection: system tools after a separator (`; ps aux`, `|base64 /home/a`), commands
+  run through `sudo`, `env` or `sh -c`, inline interpreter code, output piped into a shell, names
+  put together from variables or empty expansions (`c$*at`), options that start a program
+  (`find -exec`), shell loops, more reverse shells, and Windows `if`, `wmic`, `reg` and PowerShell.
+  A value that is itself a command, such as `rm -rf /`, is MEDIUM.
 - SQL functions that reach files or other servers, blind conditions and PostgreSQL casts.
 - Script tags behind an XML namespace or UTF-7, indirect calls (`window["alert"]`), and
   markup that redirects a page.
