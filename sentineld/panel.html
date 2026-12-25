@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sentineld</title>
+<style nonce="{nonce}">
+:root { --bg: #0c0d12; --card: #161a23; --line: #262c3a; --fg: #f2f3f8; --soft: #c3c8d8; --muted: #8b94a8; --violet: #8b7bff;
+  --violet2: #a99cff; --green: #3fdc97; --red: #ff6b7f; --orange: #ffb454; --mono: ui-monospace, Menlo, Consolas, monospace; color-scheme: dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.55 system-ui, sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 24px 18px 50px; }
+h1 { font-size: 26px; letter-spacing: -1px; margin: 0 0 18px; } h1 span { color: var(--violet); }
+h2 { font: 700 13px var(--mono); color: var(--muted); letter-spacing: .6px; margin: 0 0 8px; }
+.private { border: 1px solid #245843; background: rgba(63, 220, 151, .08); border-radius: 14px; padding: 12px 16px; margin: 0 0 18px; }
+.private b { color: var(--green); display: block; }
+button { font: 600 17px system-ui, sans-serif; padding: 13px 20px; border-radius: 13px; border: 0; background: var(--violet); color: #0c0d12; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+#state { color: var(--soft); margin: 14px 0; overflow-wrap: anywhere; } #state.bad { color: var(--orange); }
+.stats { display: flex; flex-wrap: wrap; gap: 6px 28px; color: var(--muted); margin: 0 0 18px; } .stats b { font-size: 24px; color: var(--fg); margin-right: 5px; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+ul { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; }
+#alerts li { border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 12px; background: var(--card); padding: 10px 14px; margin-bottom: 8px; overflow-wrap: anywhere; }
+#alerts b { font: 700 13px var(--mono); } #alerts p { margin: 3px 0 0; font-size: 15px; color: var(--soft); } #alerts small { font: 12px var(--mono); color: var(--muted); }
+#alerts .HIGH, #alerts .CRITICAL { border-left-color: var(--red); } #alerts .MEDIUM { border-left-color: var(--orange); }
+#lines li { font: 12px/1.5 var(--mono); color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); word-break: break-all; }
+#lines .hit { color: #ffd7dc; background: rgba(255, 107, 127, .13); }
+@media (max-width: 760px) { .cols { grid-template-columns: minmax(0, 1fr); } ul { max-height: 45vh; } }
+</style>
+<main>
+  <h1>SENTIN<span>ELD</span></h1>
+  <p class="private"><b data-t="private"></b><span data-t="privateText"></span></p>
+  <button id="check" type="button"></button>
+  <p id="state" role="status"></p>
+  <div id="result" hidden>
+    <p class="stats"><span><b id="parsed">0</b><span data-t="lines"></span></span><span><b id="count">0</b><span data-t="alerts"></span></span></p>
+    <div class="cols">
+      <section><h2 data-t="alertsHead"></h2><ul id="alerts"></ul></section>
+      <section><h2 data-t="linesHead"></h2><ul id="lines"></ul></section>
+    </div>
+  </div>
+</main>
+<script nonce="{nonce}">
+"use strict";
+const TEXT = {
+  en: {
+    private: "Only you can see this", privateText: "This page runs on this machine. Your traffic is not sent anywhere.",
+    check: "Check my own traffic", stop: "Stop", lines: "requests read", alerts: "alerts",
+    alertsHead: "ALERTS, NEWEST FIRST", linesHead: "YOUR TRAFFIC, NEWEST FIRST",
+    idle: "Nothing is read until you press the button.", loading: "Reading the log…", stopped: "Stopped.",
+    watching: "Watching {log}.", partial: "Older requests in this log were not read.",
+    clean: "No alerts so far. That is not proof that you are safe: only this web log is checked.",
+    found: "An alert is a sign, not a verdict. Look at the request before you act.",
+    empty: "The log is empty so far.", unparsed: "{n} line(s) in an unknown format were not checked.",
+    no_log: "No web server log was found on this machine. If you run a web site here, start with: sentineld panel --log /path/to/access.log",
+    permission: "No permission to read {log}. Your user needs read access to it.",
+    unreadable: "{log} cannot be read.", key: "This link is not valid any more. Open the one that sentineld printed last.",
+    offline: "sentineld is not running any more.",
+  },
+  tr: {
+    private: "Bunu yalnızca sen görürsün", privateText: "Bu sayfa bu makinede çalışır. Trafiğin hiçbir yere gönderilmez.",
+    check: "Kendi trafiğimi kontrol et", stop: "Durdur", lines: "istek okundu", alerts: "uyarı",
+    alertsHead: "UYARILAR, EN YENİ ÜSTTE", linesHead: "SENİN TRAFİĞİN, EN YENİ ÜSTTE",
+    idle: "Düğmeye basana kadar hiçbir şey okunmaz.", loading: "Log okunuyor…", stopped: "Durduruldu.",
+    watching: "{log} izleniyor.", partial: "Bu logdaki daha eski istekler okunmadı.",
+    clean: "Şimdilik uyarı yok. Bu, güvende olduğunun kanıtı değildir: yalnızca bu web logu incelenir.",
+    found: "Uyarı bir işarettir, hüküm değil. Bir şey yapmadan önce isteğe bak.",
+    empty: "Log şimdilik boş.", unparsed: "Biçimi tanınmayan {n} satır incelenmedi.",
+    no_log: "Bu makinede web sunucusu logu bulunamadı. Burada bir web siten varsa şöyle başlat: sentineld panel --log /log/yolu/access.log",
+    permission: "{log} dosyasını okuma izni yok. Kullanıcına okuma izni verilmeli.",
+    unreadable: "{log} okunamıyor.", key: "Bu bağlantı artık geçerli değil. sentineld'in en son yazdığı bağlantıyı aç.",
+    offline: "sentineld artık çalışmıyor.",
+  },
+};
+const lang = (navigator.language || "").toLowerCase().startsWith("tr") ? "tr" : "en", T = TEXT[lang];
+const $ = (id) => document.getElementById(id);
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+document.documentElement.lang = lang;
+for (const el of document.querySelectorAll("[data-t]")) el.textContent = T[el.dataset.t];
+
+let run = 0, last = 0;
+
+function state(text, bad) { $("state").textContent = text; $("state").className = bad ? "bad" : ""; }
+function stop(text, bad) { run++; $("check").textContent = T.check; state(text, bad); }
+function make(tag, text, name) { const el = document.createElement(tag); el.textContent = text; if (name) el.className = name; return el; }
+function add(list, items, build) {
+  for (const item of items) list.prepend(build(item));
+  while (list.children.length > 300) list.lastChild.remove();
+}
+
+function show(d) {
+  last = d.last;
+  $("result").hidden = false;
+  $("parsed").textContent = d.parsed;
+  $("count").textContent = d.alert_count;
+  // Log text is written by strangers. It only ever becomes textContent.
+  add($("lines"), d.lines, (x) => make("li", x.text, x.hit ? "hit" : ""));
+  add($("alerts"), d.alerts, (x) => {
+    const li = make("li", "", x.severity);
+    li.append(make("b", `${x.severity} ${x.category}/${x.technique}`), make("p", x.description), make("small", `${x.ip}  ${x.time || ""}`));
+    return li;
+  });
+  const parts = [fill(T.watching, d)];
+  if (d.unparsed) parts.push(fill(T.unparsed, { n: d.unparsed }));
+  if (d.partial) parts.push(T.partial);
+  if (d.alert_count) parts.push(T.found);
+  else if (d.parsed) parts.push(T.clean);
+  else if (!d.unparsed) parts.push(T.empty);
+  state(parts.join(" "), d.unparsed > 0);
+}
+
+async function watch() {
+  const mine = ++run;
+  last = 0;
+  $("lines").replaceChildren(); $("alerts").replaceChildren();
+  $("check").textContent = T.stop;
+  state(T.loading);
+  while (mine === run) {
+    let answer, data;
+    try {
+      answer = await fetch("/traffic", { method: "POST", headers: { Authorization: "Bearer " + location.hash.slice(1) }, body: JSON.stringify({ since: last }) });
+      data = await answer.json();
+    } catch { if (mine === run) stop(T.offline, true); return; }
+    if (mine !== run) return;
+    if (data.error) return stop(fill(T[data.error] || T.offline, data), true);
+    show(data);
+    await new Promise((done) => setTimeout(done, 2000));
+  }
+}
+
+$("check").onclick = () => { $("check").textContent === T.stop ? stop(T.stopped) : watch(); };
+stop(T.idle);
+</script>
+</html>

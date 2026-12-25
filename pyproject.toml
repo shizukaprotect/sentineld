@@ -38,6 +38,7 @@ Homepage = "https://github.com/shizukaprotect/sentineld"
 
 [tool.setuptools]
 packages = ["sentineld", "sentineld.agents"]
+package-data = { sentineld = ["panel.html"] }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

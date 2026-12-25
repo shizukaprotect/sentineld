@@ -4,6 +4,8 @@
 - A website with a live demo: the real engine runs in the visitor's browser, on a request,
   a live log or a piece of code.
 - README in English and Turkish.
+- `sentineld panel`: a button shows your own traffic and its alerts, on a page that only your
+  machine can open. The traffic on the website stays fictional.
 - A parameter that starts with a single `../`, as in `?file=../config.php`, is MEDIUM.
   Images, styles and scripts are exempt.
 - JSON access logs are read: Nginx, Caddy, Traefik and Cloudflare Logpush.

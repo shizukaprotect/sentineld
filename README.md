@@ -118,6 +118,20 @@ made up by the client.
 Refused logins add up over 6 hours: 20 from one address is `password_guessing`; 20 addresses of which hardly any got in
 is `credential_spray`. Change this with `--login-window` and `--login-failures`.
 
+### Your own traffic, for your eyes only
+
+```sh
+sentineld panel                          # finds the log in the usual places
+sentineld panel --log /path/access.log   # or say where it is
+```
+
+Open the link it prints and press **Check my own traffic**. The requests to your web server and their alerts appear
+live. **Only you can see this:** the page is served on `127.0.0.1` alone, the link holds a secret key that changes on
+every start, and nothing is sent anywhere. Do not share the link. The traffic on the demo website is fictional.
+
+It reads a web server's log, not all internet traffic of your phone or computer. If the server is remote, connect with
+`ssh -L 8642:127.0.0.1:8642 server` first, then open the link in your own browser.
+
 <details>
 <summary><b>Run it as a systemd service</b></summary>
 

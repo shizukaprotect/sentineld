@@ -117,6 +117,20 @@ uydurabilir.
 Reddedilen girişler 6 saat boyunca toplanır: tek adresten 20 tanesi `password_guessing`, neredeyse hiçbiri giremeyen
 20 adres `credential_spray` olur. `--login-window` ve `--login-failures` ile değiştirilir.
 
+### Kendi trafiğin, yalnızca sana
+
+```sh
+sentineld panel                          # bilinen yerlerdeki logu bulur
+sentineld panel --log /yol/access.log    # ya da yerini sen söyle
+```
+
+Yazdığı bağlantıyı aç ve **Kendi trafiğimi kontrol et** düğmesine bas. Web sunucuna gelen istekler ve uyarılar canlı
+görünür. **Bunu yalnızca sen görürsün:** sayfa sadece `127.0.0.1` üzerinde açılır, bağlantıda her başlatmada değişen
+gizli bir anahtar vardır, hiçbir veri dışarı gönderilmez. Bağlantıyı paylaşma. Tanıtım sitesindeki trafik ise kurgusaldır.
+
+Web sunucusu loguna bakar, telefonunun veya bilgisayarının bütün internet trafiğine değil. Sunucun uzaktaysa önce
+`ssh -L 8642:127.0.0.1:8642 sunucu` ile bağlan, bağlantıyı sonra kendi tarayıcında aç.
+
 <details>
 <summary><b>systemd servisi olarak çalıştır</b></summary>
 

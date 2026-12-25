@@ -2,6 +2,7 @@
 Command-line interface for sentineld.
 
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
+    sentineld panel [--log ACCESS_LOG] [--port N]
     sentineld scan "GET" "/path?x=..." [--body STR]
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
     sentineld sentry --ports 23,2323,3389 [--host 127.0.0.1]
@@ -29,6 +30,7 @@ from .log_analyzer import LogAnalyzer
 from .host_scan import scan_host
 from .live import LiveAnalyzer, follow
 from .net_sentry import NetSentry
+from .panel import Panel, find_log
 
 
 def _sev(name: str) -> Severity:
@@ -118,6 +120,17 @@ def _cmd_logs(args) -> int:
     return 1 if findings else 0
 
 
+def _cmd_panel(args) -> int:
+    with Panel(args.log or find_log(), args.port, args.trusted_proxy or []) as panel:
+        print(f"Open this link on this machine. Only you can see the page:\n\n  {panel.url}\n\nCtrl-C to stop.",
+              flush=True)
+        try:
+            panel.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
 def _cmd_scan(args) -> int:
     headers = {}
     for h in args.header or []:
@@ -198,6 +211,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--trusted-proxy", action="append", metavar="CIDR",
                     help="your proxy's address or range; take the client from X-Forwarded-For (repeatable)")
     pl.set_defaults(func=_cmd_logs)
+
+    pw = sub.add_parser("panel", help="see your own traffic on a page that only this machine can open")
+    pw.add_argument("--log", metavar="ACCESS_LOG", help="path to access log (default: look in the usual places)")
+    pw.add_argument("--port", type=int, default=8642, help="port on 127.0.0.1 (default 8642; 0 picks a free one)")
+    pw.add_argument("--trusted-proxy", action="append", metavar="CIDR", help="as for logs")
+    pw.set_defaults(func=_cmd_panel)
 
     ps = sub.add_parser("scan", parents=[common], help="scan a single request")
     ps.add_argument("method")
