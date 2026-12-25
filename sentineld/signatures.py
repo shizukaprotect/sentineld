@@ -37,7 +37,8 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
 
 if TYPE_CHECKING:
@@ -90,6 +91,8 @@ _ANY_WS = re.compile(r"[\s\x00]+")
 
 def _replace_comments(text: str, versioned_sep: str, plain_sep: str) -> str:
     """Drop plain comments and unwrap versioned ones, in a single linear pass."""
+    if "/*" not in text and "*/" not in text:
+        return text
     out: List[str] = []
     pos = 0
     in_versioned = False
@@ -126,6 +129,8 @@ def _count_encoding_layers(raw: str) -> int:
     value "%2B90555" as two layers."""
     layers = 0
     cur = raw
+    if "%" not in raw:
+        return 0
     for _ in range(_MAX_DECODE_ROUNDS):
         dec = unquote(cur)
         if dec == cur:
@@ -161,6 +166,9 @@ def _decode_and_fold(raw: str) -> str:
     (Full-width 'ＳＥＬＥＣＴ' -> 'select', double-encoding peeled off.)"""
     cur = raw
     for _ in range(_MAX_DECODE_ROUNDS):
+        if "%" not in cur:
+            cur = cur.replace("+", " ")
+            break
         dec = unquote_plus(_OVERLONG.sub(_overlong_char, cur))
         if dec == cur:
             break
@@ -203,6 +211,8 @@ def _norm_forms(folded: str):
     # spaced: comments become a space -> separates two complete keywords
     #         (UNION/**/SELECT -> "union select").
     spaced = _ANY_WS.sub(" ", _replace_comments(folded, " ", " "))
+    if "/*" not in folded and "*/" not in folded:
+        return spaced, spaced
     # stripped: comments removed entirely -> rejoins a split keyword
     #           (un/**/ion -> "union", <sc/**/ript> -> "<script>").
     stripped = _ANY_WS.sub(" ", _replace_comments(folded, "", ""))
@@ -228,6 +238,8 @@ def _has_mixed_case_keyword(raw: str) -> bool:
     Plain forms — all-lower (select), all-upper (UNION) and Title case (Select) —
     are NOT flagged, so ordinary text and normal SQL don't trip this.
     """
+    if raw == raw.lower():
+        return False
     for tok in _ALPHA_TOKEN.findall(raw):
         if tok.lower() in _CASE_KEYWORDS:
             has_upper = any(c.isupper() for c in tok)
@@ -278,14 +290,15 @@ def _scan_evasion(raw: str, where: str, hides_attack: bool) -> List[Finding]:
 
     out += _scan_comments(raw, where, hides_attack)
 
-    if _BAD_UTF8.search(raw):
+    lower = raw.lower()
+    if "%" in raw and _BAD_UTF8.search(raw):
         out.append(Finding(
             "evasion", "overlong_utf8", Severity.MEDIUM,
             "Overlong or malformed UTF-8 bytes used to disguise '.', '/' or '\\'.",
             where, raw[:120], tags=["waf-bypass"],
         ))
 
-    if "%00" in raw.lower() or "\x00" in raw:
+    if "%00" in lower or "\x00" in raw:
         out.append(Finding(
             "evasion", "null_byte", Severity.HIGH,
             "Null byte present — used to truncate values and bypass checks.",
@@ -293,14 +306,14 @@ def _scan_evasion(raw: str, where: str, hides_attack: bool) -> List[Finding]:
         ))
 
     # whitespace-control obfuscation inside an otherwise printable value
-    if re.search(r"%0[9abcd]", raw.lower()) or _WS_RUN.search(raw):
+    if ("%0" in raw and re.search(r"%0[9abcd]", lower)) or _WS_RUN.search(raw):
         out.append(Finding(
             "evasion", "whitespace_obfuscation", Severity.LOW,
             "Encoded tab/newline whitespace used to split tokens.",
             where, raw[:120], tags=["waf-bypass"],
         ))
 
-    if re.search(r"0x[0-9a-f]{4,}", raw.lower()) or re.search(r"\\u00[0-9a-f]{2}", raw.lower()):
+    if ("0x" in lower and re.search(r"0x[0-9a-f]{4,}", lower)) or ("\\u00" in lower and re.search(r"\\u00[0-9a-f]{2}", lower)):
         out.append(Finding(
             "evasion", "hex_unicode_encoding", Severity.LOW,
             "Hex/Unicode literal encoding used to hide characters.",
@@ -736,6 +749,145 @@ _CLASSES: List[Tuple[str, list]] = [
 ]
 _MULTILINE = {"newline_command", "header_injection", "protocol_injection"}
 
+# What a value must contain before a signature is worth running, since most values
+# contain nothing of the kind. One entry per listing of a technique, in the order above.
+# An entry is a list of conditions that must all hold; a condition is a list of texts
+# separated by spaces, one of which must be present. "~" stands for a space inside such
+# a text, LF and CR for a line break.
+# This only saves time: a signature without an entry always runs. tests/test_prefilter.py
+# proves from each pattern that it cannot match a text that fails its conditions.
+_NEEDS: Dict[str, List[Tuple[str, ...]]] = {
+    "boolean_tautology": [("or and having || &&", "= < > ' \" like true exists")],
+    "union_select": [("union", "select")],
+    "stacked_query": [("; ' \"", "drop insert update delete create alter truncate exec shutdown declare")],
+    "subquery": [("( ;", "select")],
+    "sql_functions": [
+        ("( waitfor xp_", "sleep benchmark waitfor xp_ load_file extractvalue updatexml randomblob gtid_subset dbms utl ctxsys"
+                          " ascii ord hex length mid substr elt make_set"),
+        ("( ; @@ analyse", "chr char convert cast analyse @@ select")],
+    "server_functions": [("(", "' \"", "lo_ pg_ dblink sys_ load_extension openrowset opendatasource")],
+    "blind_condition": [
+        ("' \" iif make_set generate_series", "or and || && iif make_set generate_series", "( like is regexp glob"),
+        (":: \u2018 \u2019",)],
+    "schema_enumeration": [("information_schema sqlite_master sys pg_catalog all_ user_ mysql.user rdb$",)],
+    "file_write": [("file", "into load")],
+    "order_by_probe": [("by", "order group")],
+    "quote_comment": [("' \"", "-- # /*")],
+    "sql_comment_terminator": [("--~ #",)],
+    "operator_injection": [("$", ": ["), ("$", ":")],
+    "js_injection": [("' \"", "; || &&", "return =")],
+    "filter_injection": [("= | & !", ")( )~( (| (& (~| (~&"), ("=", ")& )| )~& )~|")],
+    "script_tag": [("<", "script"), ("<", "script"), (":script adw-",)],
+    "event_handler": [("=", "on")],
+    "js_uri": [(":", "= url( data", "pt: pt~: p~t: p~t~: data"), (":", "pt: pt~: p~t: p~t~:")],
+    "svg_vector": [("<", "=", "svg")],
+    "img_onerror": [("<", "=", "onerror")],
+    "html_injection": [("iframe style object embed applet", "srcdoc expression binding behavio data"),
+                       ("<", "meta base style")],
+    "indirect_call": [("` [", "call apply [] window self top parent globalthis frames"),
+                      ("settimeout setinterval document. window.",)],
+    "js_breakout": [("( `", "' \" eval", "alert confirm prompt eval fetch import print")],
+    "shell_metachars": [("; | & =` =~`",)],
+    "newline_command": [("LF CR",)],
+    "command_substitution": [("$( `",)],
+    "shell_expansion": [("$ifs ${ifs ()",)],
+    "split_command": [("' \" \\ $@",)],
+    "shell_glob": [("/", "? * [")],
+    "shell_construct": [("<( <<< {cat, {ls, {curl, {wget, {nc, {ping, {echo, ()",)],
+    "windows_command": [("% exist defined errorlevel certutil bitsadmin regsvr32 mshta iex .downloadstring powershell",),
+                        ("invoke- net.webclient",)],
+    "script_upload": [("=", '"', ".", "filename")],
+    "code_execution": [("( <?php", "system exec passthru popen proc_open phpinfo getruntime <?php")],
+    "reverse_shell_hint": [("/dev/tcp/ -i -e mkfifo", "/dev/tcp/ bash nc mkfifo")],
+    "dot_dot_slash": [("..", "/ \\ 0x"), ("..", "= :", "/ \\ 0x"), ("..", "/ \\ 0x")],
+    "sensitive_file": [
+        ("etc/ etc\\ .ini /proc/ windows/ windows\\ .ssh/ .aws/ web-inf/",),
+        (".git/ .svn/ .env .htaccess .htpasswd .bash_history /etc/ /proc/ /root/ /var/ /usr/local/",)],
+    "private_file": [(".s .a .g .k .d .c .w .z .v .i .n .p .m wp-",)],
+    "remote_include": [("=", "://", ".")],
+    "stream_wrapper": [(":// data:text/plain",)],
+    "template_expr": [("{ <% @( <# ?new() #set .__ #_memberaccess t(java.",), ("@{",), ("{{", "}}"), ("${", "}"), ("<%=", "%>")],
+    "jndi_lookup": [("${ jndi:",)],
+    "external_entity": [("<!entity <xi:include <!doctype",)],
+    "internal_subset": [("[", "<!doctype")],
+    "cloud_metadata": [("169.254.169.254 metadata.google.internal 100.100.100.200 2852039166 0xa9 0251. [fd00: [::ffff: 192.0.0.192",)],
+    "obfuscated_address": [("://",)],
+    "internal_scheme": [("gopher:// dict:// tftp:// netdoc://",)],
+    "internal_name": [("://host.docker ://kubernetes.",)],
+    "internal_address": [("://",)],
+    "header_injection": [("LF CR",)],
+    "protocol_injection": [("LF CR",)],
+    "php_object": [("o:", ":{")],
+    "java_object": [("ro0ab aced0005 transformer .functors. templatesimpl jdbcrowsetimpl annotationinvocationhandler"
+                     " badattributevalueexpexception",)],
+    "java_class": [("java.lang. processbuilder classloader",)],
+    "node_function": [("_$$nd_func$$_",)],
+    "prototype_pollution": [("= :", "__proto__ constructor")],
+}
+_SPELLED = {"LF": "\n", "CR": "\r"}
+# Characters by which many signatures can be ruled out at once. There are few of them
+# because the candidates are remembered per combination.
+_MARKS = frozenset("\n\"$'(-./:<=_`{")
+
+_Condition = Tuple[str, ...]
+
+
+class _Signature(NamedTuple):
+    category: str
+    technique: str
+    matcher: Any
+    severity: Severity
+    description: str
+    needs: Tuple[_Condition, ...]
+
+
+def _with_needs() -> List[_Signature]:
+    out = []
+    for category, sigs in _CLASSES:
+        nth: Dict[str, int] = {}
+        for technique, rx, sev, desc in sigs:
+            n = nth[technique] = nth.get(technique, -1) + 1
+            entries = _NEEDS.get(technique, [])
+            needs = tuple(tuple(_SPELLED.get(t, t.replace("~", " ")) for t in texts.split())
+                          for texts in (entries[n] if n < len(entries) else ()))
+            out.append(_Signature(category, technique, rx, sev, desc, needs))
+    return out
+
+
+_SIGNATURES = _with_needs()
+# The same conditions, each text with the marks that it contains.
+_MARKED = [(sig, [[(t, _MARKS.intersection(t)) for t in texts] for texts in sig.needs]) for sig in _SIGNATURES]
+
+
+@lru_cache(maxsize=1024)
+def _candidates(marks: FrozenSet[str], only: str) -> Tuple[Tuple[_Signature, Tuple[_Condition, ...]], ...]:
+    """The signatures that can still match a text in which, of all _MARKS, exactly
+    *marks* occur, each with the conditions that remain to be checked."""
+    out = []
+    for sig, needs in _MARKED:
+        if only and sig.category != only:
+            continue
+        rest = []
+        for texts in needs:
+            possible = tuple([t for t, inside in texts if inside <= marks])
+            if not possible:
+                break
+            if marks.isdisjoint(possible):      # else one of them is a mark, and present
+                rest.append(possible)
+        else:
+            out.append((sig, tuple(rest)))
+    return tuple(out)
+
+
+def _holds(needs: Tuple[_Condition, ...], text: str) -> bool:
+    for texts in needs:
+        for t in texts:
+            if t in text:
+                break
+        else:
+            return False
+    return True
+
 
 def scan_payload(value: str, where: str = "") -> List[Finding]:
     """
@@ -749,7 +901,7 @@ def scan_payload(value: str, where: str = "") -> List[Finding]:
     if not raw:
         return []
 
-    attacks = _scan_classes(raw, where, _CLASSES)
+    attacks = _scan_classes(raw, where)
     hides_attack = any(f.severity >= Severity.MEDIUM for f in attacks)
     return _scan_evasion(raw, where, hides_attack) + attacks
 
@@ -779,25 +931,30 @@ def _shell_severity(rx, text: str, default: Severity) -> Severity:
     return worst
 
 
-def _scan_classes(raw: str, where: str, classes) -> List[Finding]:
+def _scan_classes(raw: str, where: str, only: str = "") -> List[Finding]:
+    """Match the attack signatures, or those of one category."""
     findings: List[Finding] = []
     folded = _decode_and_fold(raw)
     spaced, stripped = _norm_forms(folded)
     forms = (spaced,) if stripped == spaced else (spaced, stripped)
-    for category, sigs in classes:
-        seen = set()
-        for technique, rx, sev, desc in sigs:
-            if technique in seen:
-                continue
-            # Line-break signatures need the text before whitespace is collapsed.
-            text = next((t for t in ((folded,) if technique in _MULTILINE else forms) if rx.search(t)), None)
-            if text is not None:
-                seen.add(technique)
-                if technique == "shell_metachars":
-                    sev = _shell_severity(rx, text, sev)
-                findings.append(Finding(
-                    category, technique, sev, desc, where, spaced[:120],
-                ))
+    # Everything a signature may look at; joining the forms can only add candidates.
+    everything = spaced if folded == spaced else " ".join((folded, *forms))
+    seen = set()
+    for sig, needs in _candidates(_MARKS.intersection(everything), only):
+        if needs and not _holds(needs, everything):
+            continue
+        category, technique, rx, sev, desc, _ = sig
+        if (category, technique) in seen:
+            continue
+        # Line-break signatures need the text before whitespace is collapsed.
+        text = next((t for t in ((folded,) if technique in _MULTILINE else forms) if rx.search(t)), None)
+        if text is not None:
+            seen.add((category, technique))
+            if technique == "shell_metachars":
+                sev = _shell_severity(rx, text, sev)
+            findings.append(Finding(
+                category, technique, sev, desc, where, spaced[:120],
+            ))
     return findings
 
 
@@ -842,7 +999,7 @@ def _with_fields(whole: str, values: List[str], where: str) -> List[Finding]:
     for value in dict.fromkeys(values):
         if _HARMLESS.fullmatch(value):
             continue
-        for f in _scan_classes(value, where, _CLASSES):
+        for f in _scan_classes(value, where):
             known = best.get((f.category, f.technique))
             if known is None or f.severity > known.severity:
                 best[(f.category, f.technique)] = f
@@ -896,7 +1053,7 @@ def scan_request(
             if key.lower() in full:
                 in_headers += scan_payload(val, where=key)
             else:
-                in_headers += _scan_classes(val, key, [("jndi", _JNDI)])
+                in_headers += _scan_classes(val, key, "jndi")
     findings += ignore.keep(in_headers, target) if ignore else in_headers
     findings.sort(key=lambda f: f.severity, reverse=True)
     return findings
