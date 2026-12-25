@@ -249,7 +249,7 @@ Ayar yapılırken bakılmayan açık veri, `MEDIUM` ve üstü:
 |---|---:|---:|
 | SQL enjeksiyonu | 10.852 | %95,7 |
 | XSS | 532 | %72,9 |
-| Komut enjeksiyonu | 89 | %64,0 |
+| Komut enjeksiyonu | 89 | %66,3 |
 | Dizin gezme | 290 | %50,7 |
 | Sıradan değerler | 19.304 | 0 yanlış alarm |
 

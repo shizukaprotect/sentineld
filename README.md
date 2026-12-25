@@ -250,7 +250,7 @@ Public data that was not looked at while tuning, at `MEDIUM` and above:
 |---|---:|---:|
 | SQL injection | 10,852 | 95.7% |
 | XSS | 532 | 72.9% |
-| Command injection | 89 | 64.0% |
+| Command injection | 89 | 66.3% |
 | Path traversal | 290 | 50.7% |
 | Ordinary values | 19,304 | 0 false alarms |
 
