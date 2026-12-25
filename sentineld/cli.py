@@ -5,6 +5,7 @@ Command-line interface for sentineld.
                    [--sigma RULES] [--score]
     sentineld panel [--log ACCESS_LOG] [--port N]
     sentineld scan "GET" "/path?x=..." [--body STR] [--score]
+    sentineld response FILE
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
     sentineld sentry --ports 23,2323,3389 [--host 127.0.0.1]
     sentineld agents run [PATH] [--log ACCESS_LOG] [--patch FILE] [--apply]
@@ -34,6 +35,7 @@ from .log_analyzer import LogAnalyzer
 from .host_scan import scan_host
 from .live import LiveAnalyzer, follow
 from .net_sentry import NetSentry
+from .responses import scan_response
 from .panel import Panel, find_log
 
 
@@ -177,6 +179,17 @@ def _cmd_scan(args) -> int:
     return 1 if score.reached else 0
 
 
+def _cmd_response(args) -> int:
+    if args.file == "-":
+        body = sys.stdin.buffer.read()
+    else:
+        with open(args.file, "rb") as fh:
+            body = fh.read()
+    findings = [f for f in scan_response(body) if f.severity >= args.min_severity]
+    _emit(findings, args.json)
+    return 1 if findings else 0
+
+
 def _cmd_host(args) -> int:
     extra_ports = {}
     for spec in args.port or []:
@@ -269,6 +282,11 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--body")
     ps.add_argument("--header", action="append", help='e.g. --header "User-Agent: curl/8"')
     ps.set_defaults(func=_cmd_scan)
+
+    pr = sub.add_parser("response", parents=[common],
+                        help="look for what a saved response body gives away (nothing is requested)")
+    pr.add_argument("file", help="file that holds the response, or - for stdin")
+    pr.set_defaults(func=_cmd_response)
 
     ph = sub.add_parser("host", parents=[common], help="scan the local host for offensive-tool signals")
     ph.add_argument("--artifact", action="append", help="path/glob under $HOME to flag")

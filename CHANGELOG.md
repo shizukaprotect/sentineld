@@ -27,6 +27,9 @@
 - `scan --score` and `logs --score`: several weak signs in one request add up to one verdict.
   Each technique counts once; `--score-threshold` and `--sensitivity` adjust it. With
   `scan --score` the exit code follows the verdict. In Python: `score_findings`.
+- `sentineld response FILE` and `scan_response`: what a response that you saved gives away.
+  Database errors, stack traces, debug pages, directory listings, server-side source and
+  private keys. Quoted in a code sample they are LOW, except for keys.
 - With these signatures, scanning handles about a third fewer values per second.
 
 ## 1.3.0
