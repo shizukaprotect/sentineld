@@ -2,16 +2,17 @@
 Command-line interface for sentineld.
 
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
-                   [--sigma RULES]
+                   [--sigma RULES] [--score]
     sentineld panel [--log ACCESS_LOG] [--port N]
-    sentineld scan "GET" "/path?x=..." [--body STR]
+    sentineld scan "GET" "/path?x=..." [--body STR] [--score]
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
     sentineld sentry --ports 23,2323,3389 [--host 127.0.0.1]
     sentineld agents run [PATH] [--log ACCESS_LOG] [--patch FILE] [--apply]
     sentineld dev "TASK" [PATH] --allow-upload [--patch FILE]
 
 Exit code is 0 when no finding at/above the threshold is produced, else 1 —
-so it slots into CI / cron alerting. Errors exit with 2.
+so it slots into CI / cron alerting. Errors exit with 2. `scan --score` exits with 1
+when the request as a whole is suspicious, and with 0 otherwise.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from .agents.cli import register as register_agents
 from .agents.llm import LLMError
 from .agents.reporting import printable
 from .sigma import load_rules
+from .scoring import DEFAULT_SENSITIVITY, DEFAULT_THRESHOLD, SENSITIVITIES, score_findings
 from .signatures import Severity, scan_request
 from .log_analyzer import LogAnalyzer
 from .host_scan import scan_host
@@ -74,8 +76,17 @@ def _sigma_rules(paths) -> list:
     return rules
 
 
+def _score_settings(args):
+    """(threshold, sensitivity); the threshold is None unless a score was asked for."""
+    asked = args.score or args.score_threshold is not None or args.sensitivity is not None
+    threshold = DEFAULT_THRESHOLD if args.score_threshold is None else args.score_threshold
+    return threshold if asked else None, args.sensitivity or DEFAULT_SENSITIVITY
+
+
 def _log_options(args) -> dict:
-    return {"rules": _sigma_rules(args.sigma),
+    threshold, sensitivity = _score_settings(args)
+    return {"score_threshold": threshold, "sensitivity": sensitivity,
+            "rules": _sigma_rules(args.sigma),
             "burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
             "login_window_seconds": args.login_window, "login_failures": args.login_failures,
             "trusted_proxies": args.trusted_proxy or []}
@@ -149,10 +160,21 @@ def _cmd_scan(args) -> int:
         if ":" in h:
             k, v = h.split(":", 1)
             headers[k.strip()] = v.strip()
-    findings = [f for f in scan_request(args.method, args.path, headers, args.body)
-                if f.severity >= args.min_severity]
-    _emit(findings, args.json)
-    return 1 if findings else 0
+    found = scan_request(args.method, args.path, headers, args.body)
+    findings = [f for f in found if f.severity >= args.min_severity]
+    threshold, sensitivity = _score_settings(args)
+    if threshold is None:
+        _emit(findings, args.json)
+        return 1 if findings else 0
+    score = score_findings(found, threshold, sensitivity)       # whatever is listed, all of it counts
+    if args.json:
+        print(json.dumps({"score": score.points, "threshold": threshold, "sensitivity": sensitivity,
+                          "suspicious": score.reached, "counted": score.counted,
+                          "findings": [_to_dict(f) for f in findings]}, indent=2))
+    else:
+        _emit(findings, False)
+        print(f"\nScore {score.points}, threshold {threshold}: {'suspicious' if score.reached else 'not suspicious'}")
+    return 1 if score.reached else 0
 
 
 def _cmd_host(args) -> int:
@@ -208,9 +230,18 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON")
     common.add_argument("--min-severity", type=_sev, default=argparse.SUPPRESS,
                         help="INFO|LOW|MEDIUM|HIGH|CRITICAL (default LOW)")
+    scoring = argparse.ArgumentParser(add_help=False)
+    scoring.add_argument("--score", action="store_true",
+                         help="also judge each request as a whole, by what its findings add up to")
+    scoring.add_argument("--score-threshold", type=int, metavar="N",
+                         help=f"points that make a request suspicious (default {DEFAULT_THRESHOLD}; LOW 2, MEDIUM 4, "
+                              "HIGH 8, CRITICAL 12); implies --score")
+    scoring.add_argument("--sensitivity", type=int, choices=SENSITIVITIES,
+                         help="signs that count: 1 MEDIUM and above, 2 also LOW signs of an attack, "
+                              f"3 all (default {DEFAULT_SENSITIVITY}); implies --score")
     sub = p.add_subparsers(dest="command", required=True)
 
-    pl = sub.add_parser("logs", parents=[common], help="analyze a web access log (Common, Combined or JSON)")
+    pl = sub.add_parser("logs", parents=[common, scoring], help="analyze a web access log (Common, Combined or JSON)")
     pl.add_argument("access_log", help="path to access log, or - for stdin")
     pl.add_argument("--follow", action="store_true",
                     help="keep reading and report findings as they happen (with --json, one object per line)")
@@ -232,7 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("--trusted-proxy", action="append", metavar="CIDR", help="as for logs")
     pw.set_defaults(func=_cmd_panel)
 
-    ps = sub.add_parser("scan", parents=[common], help="scan a single request")
+    ps = sub.add_parser("scan", parents=[common, scoring], help="scan a single request")
     ps.add_argument("method")
     ps.add_argument("path")
     ps.add_argument("--body")

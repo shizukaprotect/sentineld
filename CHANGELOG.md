@@ -24,6 +24,9 @@
   markup that redirects a page.
 - Requests for editor, credential and database dump files, scripts on a bare IP address,
   and a second HTTP request or mail command after a line break.
+- `scan --score` and `logs --score`: several weak signs in one request add up to one verdict.
+  Each technique counts once; `--score-threshold` and `--sensitivity` adjust it. With
+  `scan --score` the exit code follows the verdict. In Python: `score_findings`.
 - With these signatures, scanning handles about a third fewer values per second.
 
 ## 1.3.0

@@ -30,6 +30,7 @@ from typing import Iterable, List, Optional, Sequence
 
 from .log_formats import Network, client_address, parse_json, parse_networks, parse_time, split_request
 from .logins import LoginWatch
+from .scoring import DEFAULT_SENSITIVITY, check_settings, score_findings
 from .sigma import Rule
 from .signatures import Finding, Severity, scan_payload, scan_target
 
@@ -143,7 +144,8 @@ def parse_line(line: str, trusted_proxies: Sequence[Network] = ()) -> Optional[L
 class LogAnalyzer:
     """
     Stateful analyzer. Feed it lines (or events); it accumulates per-IP state and
-    returns findings. Thresholds are configurable.
+    returns findings. Thresholds are configurable. With *score_threshold*, a request
+    whose findings add up to it is reported once more, as ``score/request_score``.
 
     >>> a = LogAnalyzer()
     >>> findings = a.feed_lines(open("access.log"))
@@ -161,7 +163,12 @@ class LogAnalyzer:
         login_failures: int = 20,
         trusted_proxies: Iterable[str] = (),
         rules: Iterable[Rule] = (),
+        score_threshold: Optional[int] = None,
+        sensitivity: int = DEFAULT_SENSITIVITY,
     ):
+        if score_threshold is not None:
+            check_settings(score_threshold, sensitivity)
+        self._score_threshold, self._sensitivity = score_threshold, sensitivity
         self.burst_window = burst_window_seconds
         self.burst_threshold = burst_threshold
         self.enum_distinct_paths = enum_distinct_paths
@@ -204,6 +211,7 @@ class LogAnalyzer:
         new += self._check_user_agent(ev)
         new += self._check_payloads(ev, st)
         new += self._check_rules(ev, st)
+        new += self._check_score(ev, new)
         new += self._check_burst(ev, st)
         new += self._check_logins(ev)
         self.findings += new
@@ -244,6 +252,16 @@ class LogAnalyzer:
         hits = [r for r in self._rules if r.matches(ev)]
         st.attack_hits += len(hits)
         return [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}") for r in hits]
+
+    def _check_score(self, ev: LogEvent, found: List[Finding]) -> List[Finding]:
+        """What the findings of this one request add up to (see :mod:`sentineld.scoring`)."""
+        if self._score_threshold is None or not found:
+            return []
+        score = score_findings(found, self._score_threshold, self._sensitivity)
+        if not score.reached:
+            return []
+        return [self._find(ev, "score", "request_score", Severity.HIGH,
+                           f"Request scored {score.points} of {score.threshold}: {', '.join(score.counted)}.")]
 
     def _check_burst(self, ev: LogEvent, st: _IpState) -> List[Finding]:
         """Report each address once, when its requests in the window reach the threshold."""

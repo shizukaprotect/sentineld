@@ -8,6 +8,7 @@ passive:
 
   - signatures   : detect WAF-bypass / SQLi / XSS / command-injection payloads,
                    including the obfuscation tricks evasion engines produce
+  - scoring      : add up the findings of one request to a single verdict
   - log_analyzer : scan web-server access logs for scanner user-agents,
                    high-rate probing and malicious requests
   - host_scan    : surface local artifacts and runtime signals of offensive
@@ -30,6 +31,7 @@ from .signatures import (
     scan_payload,
     scan_request,
 )
+from .scoring import Score, score_findings
 from .log_analyzer import LogAnalyzer, LogEvent
 from .host_scan import scan_host, HostIOC
 from .net_sentry import NetSentry
@@ -41,6 +43,8 @@ __all__ = [
     "Severity",
     "scan_payload",
     "scan_request",
+    "Score",
+    "score_findings",
     "LogAnalyzer",
     "LogEvent",
     "scan_host",
