@@ -13,6 +13,16 @@
   client itself put there.
 - Slow password guessing from one address (`password_guessing`) and guessing spread over many
   (`credential_spray`). In live alerts the latter has `-` as its address.
+- Two new classes: `deser` (PHP, Java and node-serialize objects) and `proto` (prototype
+  pollution).
+- Commands broken up with quotes (`c'a't`), wildcards in place of names, Windows batch and
+  download commands, fork bombs, and uploads of server-side scripts.
+- SQL functions that reach files or other servers, blind conditions and PostgreSQL casts.
+- Script tags behind an XML namespace or UTF-7, indirect calls (`window["alert"]`), and
+  markup that redirects a page.
+- Requests for editor, credential and database dump files, scripts on a bare IP address,
+  and a second HTTP request or mail command after a line break.
+- With these signatures, scanning handles about a third fewer values per second.
 
 ## 1.3.0
 
