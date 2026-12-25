@@ -40,9 +40,12 @@ only watches.
 
 **Detecting**
 
-- **Web attacks.** SQL, NoSQL, LDAP and command injection, XSS, path traversal, SSTI, JNDI (Log4Shell), XXE, SSRF and CRLF.
+- **Web attacks.** SQL, NoSQL, LDAP and command injection, XSS, path traversal, SSTI, JNDI (Log4Shell), XXE, SSRF, CRLF, unsafe
+  deserialisation and prototype pollution.
 - **Through disguises.** Layered URL encoding, HTML entities, SQL comments, overlong UTF-8, null bytes and mixed case.
 - **Every field on its own.** Query parameters, form fields and JSON strings are scanned one by one.
+- **One verdict per request.** With `--score`, several weak signs in one request add up.
+- **Leaks in responses.** Database errors, stack traces, directory listings, source code and private keys in a response you saved.
 - **Behaviour in logs.** Scanner user agents, bursts, path enumeration and 404 fuzzing.
 - **Decoy ports and hosts.** Records who knocks on unused ports, and looks for offensive tools on your machine.
 
@@ -71,12 +74,22 @@ pip install ".[host]"      # optional: psutil, for richer host scans
 ```sh
 sentineld logs access.log --min-severity MEDIUM        # analyse a log
 sentineld scan GET "/?user=admin'--&page=1"            # inspect one request
+sentineld scan GET "/?id=1" --score                    # judge the request as a whole
+sentineld response page.html                           # what does a saved response give away?
 sentineld host                                         # look over this machine
 sentineld sentry --ports 23,2323,3389 --host 0.0.0.0   # decoy ports, on every interface
 sentineld agents run . --log access.log                # scan a project and link it to a log
 ```
 
-Add `--json` to any command. Exit codes: `0` clean, `1` findings, `2` error or incomplete scan.
+Add `--json` to any command. Exit codes: `0` clean, `1` findings, `2` error or incomplete scan. With `scan --score`,
+`1` means that the request as a whole is suspicious. `response` reads a file and requests nothing.
+
+Is a hit on your site known to be harmless? Leave it out, if you like for one page or parameter only. A mistake in an
+entry is an error, and the ignored hits are counted:
+
+```sh
+sentineld logs access.log --ignore "sqli/quote_comment path=/search param=q"   # or --ignore-file FILE
+```
 
 ```python
 from sentineld import NetSentry, scan_request
@@ -117,6 +130,16 @@ made up by the client.
 
 Refused logins add up over 6 hours: 20 from one address is `password_guessing`; 20 addresses of which hardly any got in
 is `credential_spray`. Change this with `--login-window` and `--login-failures`.
+
+### Your own Sigma rules
+
+```sh
+sentineld logs access.log --sigma rules/      # a file or a folder, also with --follow
+```
+
+Sigma is a shared format for detection rules. sentineld applies those for web servers, including
+correlation rules such as "10 times from one address in 5 minutes" (`event_count`, `value_count`, `temporal`, with `gt` or
+`gte`). No rules are bundled. A rule that an access log cannot answer is skipped, and the reason is printed.
 
 ### Your own traffic, for your eyes only
 
@@ -245,6 +268,7 @@ There is no production traffic in these numbers. Method, more data and what is m
 - **Values are followed within one file,** and `correlator` matches by type, not by tracing a request.
 - **Logs:** no IIS or AWS load balancer formats. A refused login is recognised by status 401 or 403 (and on WordPress);
   a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
+- **Responses:** only common languages and databases are recognised, and a leak inside a code sample counts as `LOW`.
 - **Advisories** need exact versions and OSV files you provide with `--advisories`.
 - **Skipped:** files over 1 MB and folders such as `node_modules`, `vendor`, `build` and `dist`.
 - **A stalled run is ended** after 30 s of CPU time on one file (POSIX). The exit status is then not 0, 1 or 2.

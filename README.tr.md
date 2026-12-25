@@ -40,9 +40,12 @@ tutar, yalnızca izler.
 
 **Tespit**
 
-- **Web saldırıları.** SQL, NoSQL, LDAP ve komut enjeksiyonu, XSS, dizin gezme, SSTI, JNDI (Log4Shell), XXE, SSRF ve CRLF.
+- **Web saldırıları.** SQL, NoSQL, LDAP ve komut enjeksiyonu, XSS, dizin gezme, SSTI, JNDI (Log4Shell), XXE, SSRF, CRLF, güvensiz
+  deserialization ve prototype pollution.
 - **Kılık değiştirseler de.** Katmanlı URL kodlaması, HTML varlıkları, SQL yorumları, uzatılmış UTF-8, null bayt ve karışık harf.
 - **Her alan ayrı ayrı.** Sorgu parametreleri, form alanları ve JSON metinleri tek tek taranır.
+- **İstek başına tek karar.** `--score` ile bir istekteki zayıf işaretler toplanır.
+- **Yanıtlardaki sızıntılar.** Kaydettiğin bir yanıtta veritabanı hatası, hata dökümü, dizin listesi, kaynak kod ve özel anahtar.
 - **Loglardaki davranış.** Tarayıcı araçların kimliği, istek patlaması, yol keşfi ve 404 denemeleri.
 - **Tuzak portlar ve makineler.** Kullanılmayan portları kimin yokladığını kaydeder, makinende saldırı aracı arar.
 
@@ -71,12 +74,22 @@ pip install ".[host]"      # isteğe bağlı: daha ayrıntılı makine taraması
 ```sh
 sentineld logs access.log --min-severity MEDIUM        # bir logu incele
 sentineld scan GET "/?user=admin'--&page=1"            # tek bir isteği incele
+sentineld scan GET "/?id=1" --score                    # isteği bir bütün olarak değerlendir
+sentineld response sayfa.html                          # kaydedilmiş bir yanıt neyi ele veriyor?
 sentineld host                                         # bu makineye bak
 sentineld sentry --ports 23,2323,3389 --host 0.0.0.0   # tuzak portlar, tüm arayüzlerde
 sentineld agents run . --log access.log                # projeyi tara ve logla eşleştir
 ```
 
-Her komuta `--json` ekleyebilirsin. Çıkış kodları: `0` temiz, `1` bulgu var, `2` hata veya eksik tarama.
+Her komuta `--json` ekleyebilirsin. Çıkış kodları: `0` temiz, `1` bulgu var, `2` hata veya eksik tarama. `scan --score`
+ile `1`, isteğin bütün olarak şüpheli olduğunu gösterir. `response` yalnızca dosyayı okur, hiçbir yere istek göndermez.
+
+Sitendeki bir uyarının zararsız olduğunu biliyorsan dışarıda bırak, istersen yalnızca tek sayfa veya parametre için.
+Yanlış yazılan kayıt hata verir, yok sayılanların sayısı yazılır:
+
+```sh
+sentineld logs access.log --ignore "sqli/quote_comment path=/search param=q"   # veya --ignore-file DOSYA
+```
 
 ```python
 from sentineld import NetSentry, scan_request
@@ -116,6 +129,16 @@ uydurabilir.
 
 Reddedilen girişler 6 saat boyunca toplanır: tek adresten 20 tanesi `password_guessing`, neredeyse hiçbiri giremeyen
 20 adres `credential_spray` olur. `--login-window` ve `--login-failures` ile değiştirilir.
+
+### Kendi Sigma kuralların
+
+```sh
+sentineld logs access.log --sigma kurallar/   # dosya veya klasör, --follow ile de çalışır
+```
+
+Sigma, tespit kuralları için ortak bir biçimdir. sentineld web sunucusu kurallarını uygular, "tek
+adresten 5 dakikada 10 kez" gibi birleştirme kuralları da buna dahildir (`event_count`, `value_count`, `temporal`; `gt`
+veya `gte` ile). Pakette hazır kural yoktur. Erişim logunun yanıtlayamadığı kural atlanır ve nedeni yazılır.
 
 ### Kendi trafiğin, yalnızca sana
 
@@ -244,6 +267,7 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
 - **Değerler tek dosya içinde izlenir,** `correlator` da isteği takip etmez, türe göre eşleştirir.
 - **Loglar:** IIS ve AWS yük dengeleyici biçimleri okunmaz. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
   ayrıca) anlaşılır; yanlış parolaya 200 dönen sitede görünmez. 6 saatte 20'den az deneme fark edilmez.
+- **Yanıtlar:** yalnızca yaygın diller ve veritabanları tanınır, kod örneği içindeki sızıntı `LOW` sayılır.
 - **Bilinen açıklar** için kesin sürüm ve `--advisories` ile vereceğin OSV dosyaları gerekir.
 - **Atlananlar:** 1 MB'tan büyük dosyalar ve `node_modules`, `vendor`, `build`, `dist` gibi klasörler.
 - **Takılan tarama sonlandırılır:** tek dosyada 30 sn işlemci süresinden sonra (POSIX). Çıkış kodu o zaman 0, 1 veya 2 olmaz.
