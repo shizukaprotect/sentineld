@@ -19,7 +19,8 @@ Detection pipeline for each input value:
                    in code) are LOW unless they were hiding an attack.
   3. Attack class: match normalised text against SQLi / NoSQL / LDAP / XSS /
                    command-injection / path-traversal / SSTI / JNDI / XXE / SSRF
-                   / CRLF signatures.
+                   / CRLF / unsafe deserialisation / prototype pollution
+                   signatures.
 
 A technique may be listed more than once, strongest form first: the shape an
 attack needs scores high, a mention that also occurs in ordinary text scores low.
@@ -138,7 +139,8 @@ _OVERLONG = re.compile(r"%(?:c([01])%([0-9a-f]{2})|(?:e0%8|f0%80%8|f8%80%80%8)([
 _LONG_ENTITY = re.compile(r"&#(?:x[0-9a-f]{40,}|[0-9]{40,});?", re.IGNORECASE)
 _BACKSLASH_ESCAPE = re.compile(r"\\(?:u([0-9a-f]{4})|x([0-9a-f]{2}))", re.IGNORECASE)
 # Look-alikes that NFKC leaves alone. U+560A/U+560D truncate to LF/CR.
-_LOOKALIKES = str.maketrans({"\u2215": "/", "\u2044": "/", "\u2216": "\\", "\uefc8": "/", "\uf025": "/", "\u560a": "\n", "\u560d": "\r"})
+_LOOKALIKES = str.maketrans({"\u2215": "/", "\u2044": "/", "\u2216": "\\", "\uefc8": "/", "\uf025": "/", "\u560a": "\n", "\u560d": "\r",
+                             "\u2039": "<", "\u203a": ">", "\xab": "<", "\xbb": ">"})
 
 
 def _overlong_char(m) -> str:
@@ -333,6 +335,21 @@ class _Seq:
         return m
 
 
+class _SplitCommand:
+    """Find a shell command written with quotes or backslashes inside the word
+    (w'h'oami, c\\url): the shell drops them, a keyword filter does not."""
+
+    _WORD = re.compile(r"(?<![\w'\"\\])[a-z]{1,10}(?:(?:''|\"\"|\\|\$@|'[a-z]{1,8}'|\"[a-z]{1,8}\")[a-z]{0,10}){1,6}(?![\w'\"\\])"
+                       r"|(?<![\w'\"\\])(?:'[a-z]{1,8}'|\"[a-z]{1,8}\")[a-z]{1,10}(?![\w'\"\\])")
+    _NOISE = re.compile(r"['\"\\]|\$@")
+
+    def __init__(self, *commands: str):
+        self._commands = frozenset(commands)
+
+    def search(self, text: str):
+        return next((m for m in self._WORD.finditer(text) if self._NOISE.sub("", m.group()) in self._commands), None)
+
+
 # (technique, matcher with .search(), severity, description)
 #
 # Keep every pattern linear: no unbounded quantifier may be followed by one that
@@ -393,6 +410,20 @@ _SQLI = [
                 r"|\bselect\s+(?:version|current_\w{1,20}|session_user|user|database)\s*[(;]"),
      Severity.MEDIUM,
      "SQL expression used to fingerprint or read a database."),
+    ("server_functions",
+     re.compile(r"\b(?:lo_(?:import|export)|pg_(?:read_file|read_binary_file|ls_dir)|dblink(?:_connect)?|sys_(?:eval|exec)|load_extension"
+                r"|openrowset|opendatasource)\s*\(\s*['\"]"),
+     Severity.HIGH, "SQL function that reaches files, commands or another server."),
+    # admin' and json_valid(id)-- : a condition built from the table's own data.
+    ("blind_condition",
+     re.compile(r"^[^'\"]{0,300}['\"][\s)]*(?:or|and|\|\||&&)\s+(?:not\s+)?(?:(?:json_\w{1,30}|(?:un)?likely|ascii|length|char_length|substr(?:ing)?"
+                r"|isnull|ifnull|coalesce|exists|if)\s*\(|(?P<col>\w{1,30})\s+(?:not\s+)?(?:i?like|is|r?like|regexp|glob)\s+(?P=col)\b)"
+                r"|\biif\s?\(\s?\(?\s?(?:select\b|\d+\s*=)|\bmake_set\s*\(\s*\d+\s*[=<>,]|\bgenerate_series\s*\(\s*\d+\s*,\s*\d{5,}"),
+     Severity.HIGH, "Condition used to read data one yes/no answer at a time."),
+    ("blind_condition",
+     re.compile(r"['\")]\s?::\s?(?:jsonb?|regclass|int\d?|numeric|text)\b\s*(?:<@|@>|@\?|\?|\#>|->|[<>=]|\)|--|;|$)"
+                r"|[\u2018\u2019]\s*(?:x?or|and)\s+[\u2018\u2019]?\w{1,20}[\u2018\u2019]?\s*=\s*[\u2018\u2019\d]"),
+     Severity.MEDIUM, "Database cast or typographic quotes in a query condition."),
     ("schema_enumeration",
      re.compile(r"\binformation_schema\b|\bsqlite_master\b|\bsys(?:objects|columns|databases)\b|\bpg_catalog\b"
                 r"|\b(?:all|user)_(?:tables|tab_columns)\b|\bmysql\.user\b|\brdb\$|\bsysibm\b"),
@@ -429,9 +460,12 @@ _NOSQL = [
 
 _LDAP = [
     ("filter_injection",
-     re.compile(r"\*\s?\)\s?\(\s?(?:[|&!]|[\w.-]{1,40}\s?[~<>]?=)|\)\s?\(\s?(?:[|&!]\s?\(|&\s?\)|\|\s?\(|[\w.-]{1,40}=\*)"
+     re.compile(r"\*\w{0,40}\s?\)\s?\(\s?(?:[|&!]|[\w.-]{1,40}\s?[~<>]?=)|\)\s?\(\s?(?:[|&!]\s?\(|&\s?\)|\|\s?\(|[\w.-]{1,40}=\*)"
                 r"|\(\s?[|&]\s?\([\w.-]{1,40}[~<>]?=(?!=)|\)\s?\(\s?\(?\s?[|&]\s?[\w.-]{1,40}="),
      Severity.HIGH, "LDAP filter syntax closing one clause and opening another."),
+    ("filter_injection",
+     re.compile(r"=\w{1,60}\)\s?[&|]\s?\((?:cn|uid|ou|dc|sn|mail|objectclass|samaccountname|userpassword)[~<>]?="),
+     Severity.MEDIUM, "LDAP attribute filter appended to a value."),
 ]
 
 # Events that fire without a tag in the value; inside a tag any on...= counts.
@@ -450,6 +484,8 @@ _XSS = [
                 r"|['\"][\s/]*(?:[a-z-]{1,30}(?:\s?=\s?[^\s\"'<>]{0,40})?\s){0,3}" + _EVENTS + r"\s*=\s*[\"'\w]"
                 r"|(?<![.\w$])" + _EVENTS + r"=[\"']?(?!(?:async\s+)?function\b)[\w.\[\]]{1,60}\s?[(`=]"),
      Severity.HIGH, "HTML event-handler attribute carrying script."),
+    ("script_tag", re.compile(r"<\s?[a-z][\w-]{0,20}:script\b|[+ ]adw-\s?/?\s?(?:script|img|svg|iframe)\b"), Severity.HIGH,
+     "Script tag behind an XML namespace or UTF-7."),
     ("js_uri",
      re.compile(r"(?:=|\burl\()\s*[\"']?\s*(?:j\s?a\s?v\s?a|v\s?b)\s?s\s?c\s?r\s?i\s?p\s?t\s?:(?!\s*(?:void\s*\(|;|[\"']))"
                 r"|\bdata\s*:\s*(?:text/html|image/svg\+?\s?xml|application/xhtml)[^,<>]{0,60},"),
@@ -465,6 +501,17 @@ _XSS = [
      re.compile(r"<\s*iframe[^<>]+srcdoc\s*=|\bstyle\s*=[^<>]{0,200}(?:\bexpression\s*\(|-moz-binding|\bbehaviou?r\s*:)"
                 r"|<\s*(?:object|embed|applet)[^<>]+\bdata\s*:\s*text/"),
      Severity.HIGH, "Markup that runs script without a <script> tag."),
+    ("html_injection",
+     re.compile(r"<\s?meta\b[^<>]{0,120}\bhttp-equiv\s?=\s?[\"']?\s?(?:refresh|set-cookie)\b|<\s?base\s[^<>]{0,80}\bhref\s?="
+                r"|<\s?style\b[^<>]{0,80}>[^<]{0,200}(?:@import|\bexpression\s?\(|-moz-binding|\bbehaviou?r\s?:)"),
+     Severity.MEDIUM, "Markup that redirects the page or loads foreign styles."),
+    ("indirect_call",
+     re.compile(r"\.\s?(?:call|apply)\s?`\s?\$\{|!!?\[\][\[\]()!+]{20}"
+                r"|\b(?:window|self|top|parent|globalthis|frames)\s?\[\s?[\"'`](?:alert|confirm|prompt|eval|fetch|\w{1,20}[\"'`]\s?\+)"),
+     Severity.HIGH, "Function reached by an indirect spelling to dodge a filter."),
+    ("indirect_call",
+     re.compile(r"\bset(?:timeout|interval)\s?\(\s?(?:[\"'`]|name\b|location\b)|^(?:document|window)\.(?:cookie|location|domain)\s?="),
+     Severity.MEDIUM, "Script text run by a timer, or a write to a sensitive property."),
     # Only where the first quote in the value is the one being closed.
     ("js_breakout",
      re.compile(r"^[^'\"]{0,300}['\"][\s)\]};]{0,8}[-+*/,;|&^%?:]{1,4}\s*(?:(?:window|self|top)[.\[]['\"]?)?"
@@ -500,6 +547,31 @@ _CMDI = [
     ("shell_expansion",
      re.compile(r"\$\{?ifs\b|\(\)\s*\{\s*:\s*;?\s*\}\s*;"), Severity.HIGH,
      "Shell expansion trick (${IFS}, Shellshock function)."),
+    ("split_command",
+     _SplitCommand("whoami", "wget", "curl", "ifconfig", "ipconfig", "uname", "netstat", "nslookup", "powershell", "pwsh", "bash",
+                   "cat", "passwd", "chmod", "python", "python3", "perl", "nc", "ncat", "ping", "sudo", "sleep"),
+     Severity.HIGH, "Command name broken up with quotes or backslashes."),
+    ("shell_glob",
+     re.compile(r"(?:^|[\s=;|&(])/[\w?]{0,8}\?\?[\w?]{0,8}/[\w?]{0,12}\?[\w?]{0,12}(?:$|[\s;|&])"
+                r"|\b(?:cat|head|tail|less|more|nl|tac|xxd)\s+/[\w./-]{0,40}[?*\[]"),
+     Severity.HIGH, "Wildcards standing in for a command or file name."),
+    ("shell_construct",
+     re.compile(r"<\(\s?(?:cat|curl|wget|echo|ls)\b|\b(?:ba|z|da)?sh\s?<<<|(?:^|=)\{(?:cat|ls|curl|wget|nc|ping|echo),[^{}\s]{1,80}\}"
+                r"|(?<![\w:])(?P<fn>[\w:]{1,20})\s?\(\)\s?\{\s?(?P=fn)\s?\|\s?(?P=fn)\s?&"),
+     Severity.HIGH, "Shell construct that runs a command (process substitution, here-string, fork bomb)."),
+    ("windows_command",
+     re.compile(r"\bfor\s(?:/[dflr]\s(?:\"[^\"]{0,60}\"\s)?)?%{1,2}[a-z]\sin\s?\("
+                r"|\bif\s(?:/i\s)?(?:not\s)?(?:exist|defined|errorlevel)\s[^\s]{1,80}\s\(?\s?@?(?:cmd|echo|call|del|start|copy|type)\b"
+                r"|\bcertutil(?:\.exe)?\s-(?:urlcache|decode)\b|\bbitsadmin(?:\.exe)?\s/transfer\b|\bregsvr32(?:\.exe)?\s/[siu]\b"
+                r"|\bmshta(?:\.exe)?\s(?:https?|javascript|vbscript):|\biex\s?\(|\.downloadstring\s?\("
+                r"|\bpowershell(?:\.exe)?\s[^|;&]{0,80}-e(?:nc|ncodedcommand)?\s[a-z0-9+/=]{16}"),
+     Severity.HIGH, "Windows batch or download command."),
+    ("windows_command",
+     re.compile(r"\binvoke-(?:expression|webrequest|restmethod|command)\b|\bnew-object\s(?:system\.)?net\.webclient\b"),
+     Severity.MEDIUM, "PowerShell cmdlet that downloads or runs code."),
+    ("script_upload",
+     re.compile(r"\bfilename\s?=\s?\"[^\"]{0,200}\.(?:php\d?|phtml|phar|jspx?|aspx?|ashx|cgi)(?:[.\s:;%$][^\"]{0,30})?\""),
+     Severity.MEDIUM, "Upload of a file the server might run."),
     ("code_execution",
      re.compile(r"(?<![.\w])(?:system|shell_exec|passthru|popen|proc_open|exec)\s*\(\s*['\"$](?!\s*\))"
                 r"|\bphpinfo\s*\(\s*\)|<\?php\s|\bos\.(?:system|popen)\s*\(|\bruntime\.getruntime\s*\("),
@@ -537,6 +609,16 @@ _TRAVERSAL = [
                 r"|" + _VALUE + r"/{1,4}(?:etc|proc|root|var/(?:log|lib|mail|spool)|usr/local/(?:etc|apache2?|php\d?))/[\w./@-]{2,200}(?:\x00|" + _END + r")"),
      Severity.MEDIUM,
      "Request for a private dotfile or absolute system path."),
+    # From the start of a path, so that text which mentions such a file is left alone.
+    ("private_file",
+     re.compile(r"(?:^|=)/{0,2}(?:[\w.-]{1,40}/){0,6}(?:\.(?:ssh|aws|azure|gnupg|kube|docker|claude|codex|cursor|windsurf|continue|cline|zed|vscode|idea)/[\w.-]"
+                r"|\.(?:npmrc|netrc|pgpass|my\.cnf|pypirc|git-credentials|dockercfg|ds_store)(?:$|[?&])"
+                r"|wp-content/(?:debug|errors?)\.log|wp-config\.php[.~_])"
+                r"|^/(?:[\w.-]{1,40}/){0,6}[\w-]{1,60}\.sql(?:\.(?:zip|gz|bz2|xz|7z|tar))?(?:$|[?&])"),
+     Severity.MEDIUM, "Request for editor, credential, log or database dump files."),
+    ("remote_include",
+     re.compile(r"=(?:https?|ftp)://\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?/[^&\s?]{0,120}\.(?:php\d?|phtml|jspx?|aspx?|txt|sh)(?![\w.])"),
+     Severity.MEDIUM, "Parameter pointing at a script on a bare IP address."),
     ("stream_wrapper",
      re.compile(r"\bphp://(?:filter|input|std(?:in|out)|fd|memory|temp)|\b(?:expect|phar|zip|compress\.\w{1,6}|glob|ogg)://"
                 r"|\bdata:(?://)?text/plain\s*[;,]|\bfile:/{2,4}(?:etc|proc|var|root|dev|windows|[a-z]:)[/\\]"),
@@ -558,6 +640,8 @@ _SSTI = [
                 r"|<\#assign\b|\?new\(\)|\#set\s*\(\s*\$\w|\{/?php\}"
                 r"|\.__(?:subclasses|globals|builtins|mro)__\b|\#_memberaccess\b|\bt\(java\."),
      Severity.HIGH, "Template expression evaluating code (SSTI)."),
+    ("template_expr", re.compile(r"@\{\s?\[[^\[\]{}]{0,40}(?:qx|system|exec|open|`|::)[^\[\]]{0,80}\]\s?\}"), Severity.HIGH,
+     "Perl expression interpolated into a string."),
     ("template_expr", _Seq(r"\{\{", r"\}\}"), Severity.LOW, "Template placeholder."),
     ("template_expr", _Seq(r"\$\{", r"\}"), Severity.LOW, "Template placeholder."),
     ("template_expr", _Seq(r"<%=", r"%>"), Severity.LOW, "Template placeholder."),
@@ -582,7 +666,7 @@ _XXE = [
 _SSRF = [
     ("cloud_metadata",
      re.compile(r"\b169\.254\.169\.254\b|\bmetadata\.google\.internal\b|//100\.100\.100\.200\b|\b2852039166\b|\b0xa9fea9fe\b"
-                r"|\b0xa9\.0xfe\.|\b0251\.0?376\.|\[fd00:ec2::254\]|\[::ffff:a9fe:"),
+                r"|\b0xa9\.0xfe\.|\b0251\.0?376\.|\[fd00:ec2::254\]|\[::ffff:a9fe:|//192\.0\.0\.192\b"),
      Severity.HIGH, "Cloud metadata address — credential theft via SSRF."),
     ("obfuscated_address",
      re.compile(r"://(?:[^/@\s]{0,60}@)?(?:2130706433|0x7f[0-9a-f.x]{1,20}|0177\.|127\.\d{1,3}(?:[:/]|$)|0(?:[:/]|$)|\[::ffff:)"
@@ -590,6 +674,8 @@ _SSRF = [
      Severity.HIGH, "Internal address written in an unusual form."),
     ("internal_scheme", re.compile(r"\b(?:gopher|dict|tftp|netdoc)://\S"), Severity.HIGH,
      "URL scheme used to reach internal services."),
+    ("internal_name", re.compile(r"://(?:host\.docker\.internal|kubernetes\.default(?:\.svc)?)\b"), Severity.MEDIUM,
+     "Name that only resolves inside a container network."),
     ("internal_address",
      re.compile(r"://(?:[^/@\s]{0,60}@)?(?:localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b|\[::1?\]|10\.\d|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)"),
      Severity.LOW, "URL pointing at a loopback or private address."),
@@ -601,6 +687,33 @@ _CRLF = [
                 r"|transfer-encoding\s*:|access-control-[\w-]{1,40}\s*:|x-[\w-]{1,40}\s*:|refresh\s*:\s*\d|bcc\s*:\s*\S{1,80}@|http/\d)"
                 r"|^\S{0,1000}(?:\r\n|\n){2}\s*<(?:html|script|body|svg|img)\b"),
      Severity.HIGH, "Line break followed by an HTTP header (response splitting)."),
+    ("protocol_injection",
+     re.compile(r"^\S{0,1000}[ ]?[\r\n]\s*(?:(?:get|post|head|put|delete|options)\s\S{1,300}\shttp/\d|mail\sfrom\s?:\s?<|rcpt\sto\s?:\s?<"
+                r"|auth\s(?:login|plain)\b|[a-z]\w{0,9}\s(?:append|select|login|list|fetch)\s[\"\w])"),
+     Severity.HIGH, "Line break followed by a second HTTP request or a mail command."),
+]
+
+_DESER = [
+    ("php_object", re.compile(r"(?:^|[\s=;{:|\"'])o:\+?\d{1,4}:\"[\w\\]{1,80}\":\d{1,4}:\{"), Severity.HIGH,
+     "Serialised PHP object."),
+    # Base64 of a Java stream header, or the bytes in hex.
+    ("java_object",
+     re.compile(r"(?:^|[=\s\"':])(?:ro0ab[q-x][\w+/=]{8}|aced0005[0-9a-f]{8})"
+                r"|\b(?:chained|clone|constant|instantiate|invoker)transformer\b|\bcommons\.collections4?\.functors\.\w"
+                r"|\b(?:templatesimpl|jdbcrowsetimpl|annotationinvocationhandler|badattributevalueexpexception)\b"),
+     Severity.HIGH, "Serialised Java object or a class known from Java gadget chains."),
+    ("java_class",
+     re.compile(r"\bjava\.lang\.(?:classloader|process(?:builder|impl)|runtime)\b|\bnew\s(?:java\.lang\.)?processbuilder\s?\("
+                r"|\bclass(?:\.module)?\.classloader\b"),
+     Severity.MEDIUM, "Java class used to start processes or load code."),
+    ("node_function", re.compile(r"_\$\$nd_func\$\$_"), Severity.HIGH, "Serialised JavaScript function (node-serialize)."),
+]
+
+_PROTO = [
+    ("prototype_pollution",
+     re.compile(r"(?:^|[?&])[\w.\[\]-]{0,60}(?:__proto__|\bconstructor\]?[.\[]prototype\b)[\w.\[\]-]{0,60}="
+                r"|[\"']__proto__[\"']\s?:\s?[{\[\"]|[\"']constructor[\"']\s?:\s?\{\s?[\"']prototype[\"']"),
+     Severity.HIGH, "Property name that changes the prototype of every JavaScript object."),
 ]
 
 _CLASSES = [
@@ -615,8 +728,10 @@ _CLASSES = [
     ("xxe", _XXE),
     ("ssrf", _SSRF),
     ("crlf", _CRLF),
+    ("deser", _DESER),
+    ("proto", _PROTO),
 ]
-_MULTILINE = {"newline_command", "header_injection"}
+_MULTILINE = {"newline_command", "header_injection", "protocol_injection"}
 
 
 def scan_payload(value: str, where: str = "") -> List[Finding]:

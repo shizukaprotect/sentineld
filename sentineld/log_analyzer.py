@@ -3,7 +3,7 @@ Access-log analyzer — find automated reconnaissance and attack traffic in
 web-server logs (Common and Combined format, and JSON as written by Nginx, Caddy,
 Traefik and Cloudflare).
 
-It flags five things:
+It flags five things, and whatever rules of your own you add:
 
   1. Automation user-agents  : library clients and headless browsers that
                                scrapers / scanners commonly ship with.
@@ -30,6 +30,7 @@ from typing import Iterable, List, Optional, Sequence
 
 from .log_formats import Network, client_address, parse_json, parse_networks, parse_time, split_request
 from .logins import LoginWatch
+from .sigma import Rule
 from .signatures import Finding, Severity, scan_payload, scan_target
 
 # Combined Log Format:
@@ -159,12 +160,14 @@ class LogAnalyzer:
         login_window_seconds: int = 21_600,
         login_failures: int = 20,
         trusted_proxies: Iterable[str] = (),
+        rules: Iterable[Rule] = (),
     ):
         self.burst_window = burst_window_seconds
         self.burst_threshold = burst_threshold
         self.enum_distinct_paths = enum_distinct_paths
         self.enum_404_threshold = enum_404_threshold
         self.max_paths = max(max_paths, enum_distinct_paths)     # remembered per address
+        self._rules = tuple(rules)
         self._proxies = parse_networks(trusted_proxies)
         self._logins = LoginWatch(login_window_seconds, login_failures)
         self._state: dict[str, _IpState] = defaultdict(_IpState)
@@ -200,6 +203,7 @@ class LogAnalyzer:
 
         new += self._check_user_agent(ev)
         new += self._check_payloads(ev, st)
+        new += self._check_rules(ev, st)
         new += self._check_burst(ev, st)
         new += self._check_logins(ev)
         self.findings += new
@@ -234,6 +238,12 @@ class LogAnalyzer:
                 f.tags = f.tags + [f"ip:{ev.ip}"]
                 new.append(f)
         return new
+
+    def _check_rules(self, ev: LogEvent, st: _IpState) -> List[Finding]:
+        """Detection rules that the user supplied (see :mod:`sentineld.sigma`)."""
+        hits = [r for r in self._rules if r.matches(ev)]
+        st.attack_hits += len(hits)
+        return [self._find(ev, "sigma", r.technique, r.severity, f"Rule: {r.title}") for r in hits]
 
     def _check_burst(self, ev: LogEvent, st: _IpState) -> List[Finding]:
         """Report each address once, when its requests in the window reach the threshold."""
