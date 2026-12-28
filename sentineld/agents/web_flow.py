@@ -724,10 +724,9 @@ class WebFlow:
         a, b = (flow.args(i + 1) or [(0, 0)])[0]
         variables = [j for j in range(a, min(b, a + 40)) if flow.kind[j] == "v"]
         if name == "isset":                     # isset(PAGES[$name])
-            keys = [flow.text[j] for j in variables if flow.text[j - 1] == "[" and flow.kind[j - 2] == "i"]
-        else:
-            keys = [flow.path_of(j, end) for j in variables for end in (j + 1, j + 4) if end <= b]
-        return [(key, _ALL) for key in keys if key]
+            variables = [j for j in variables if flow.text[j - 1] == "[" and flow.kind[j - 2] == "i"]
+        keys = {flow.path_of(j, end) for j in variables for end in (j + 1, min(b, j + 4))}
+        return [(key, _ALL) for key in sorted(keys - {""})]
 
     def is_checked(self, path: str) -> bool:
         owner, _, name = path.rpartition(".")
