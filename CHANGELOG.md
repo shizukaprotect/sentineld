@@ -25,6 +25,11 @@
 - More command injection: short commands after an address or set off by brackets or quotes (`192.0.2.1||id`, `a;(id)`), a parameter such as
   `cmd` or `exec` that holds a command (`command_parameter`, MEDIUM), more Unix, Windows and PowerShell tools after a separator, scripts
   started by name, server-side includes, a written-out `\n` before a command, and PHP calls inside a string.
+- More paths and files: `..` and `/` behind `%%32%%66`, `0x2e`, control characters or longer UTF-8, encoded dots in a request path,
+  full paths of settings, log and source files on Linux, macOS and Windows, network shares, shell histories, and `jar:`, `classpath:`
+  and more `file:` addresses. New techniques: `server_file`, `windows_file` and `encoded_dot_segment`, all MEDIUM.
+- Remote file inclusion: a parameter such as `template` or `file` that names a script on another server is MEDIUM. `?url=`, `?next=`
+  and `?page=` with an ordinary address are left alone.
 
 ## 1.4.0
 

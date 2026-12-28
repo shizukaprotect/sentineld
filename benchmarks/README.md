@@ -162,6 +162,30 @@ not change. Values per second on the bundled corpus fell by 9 to 15%.
 
 These paragraphs were drawn anew, so compare the rows only with themselves.
 
+### Paths, files and remote inclusion after 1.4.0
+
+Before (1.4.0, `7d88aa9`) and after, value mode, threshold `MEDIUM`. The first list is made of all `.txt` files in PayloadsAllTheThings
+(`22a2a5f0`: `Directory Traversal/Intruder`, `File Inclusion/Intruders`) and SecLists (`19ed1ea6`: `Fuzzing/LFI`, without
+`LFI-etc-files-of-all-linux-packages.txt`, nearly all of which was found before), one value per line, without duplicates. A value belongs to the half that was read if the
+first byte of the SHA-256 of its text is below 128. Only that half was used for tuning. No value was copied into this project.
+
+| Attack list | n | recall | classified |
+|---|---:|---:|---:|
+| Traversal and file inclusion, read half | 21288 | 78.2% → 95.6% | 67.4% → 87.4% |
+| **Traversal and file inclusion, unseen half** | 21136 | 78.0% → **95.5%** | 67.6% → 87.7% |
+| of these, `Windows-Paths.txt` | 2615 | 2.1% → 94.1% | |
+| of these, `dotdotpwn.txt` | 10434 | 88.5% → 97.7% | |
+| of these, all other files | 8087 | 88.9% → 93.2% | |
+| HttpParams traversal, unseen | 290 | 50.7% → 58.6% | 50.7% → 58.6% |
+| Bundled corpus, holdout | 124 | 96.0% → 96.0% | 96.0% → 96.0% |
+
+The halves are full of near-duplicates, so the first rows flatter the result; HttpParams is the better guide. In Nuclei's requests (unseen
+half, see below) templates tagged `lfi` rose from 76.3% to 79.5% in a log and from 88.6% to 91.3% with headers and body.
+
+HttpParams' 19,304 benign values gave no false positive before or after. The two JavaScript books below, all paragraphs with code, gave the
+same ones as before: 201 of 14,999 (Turkish tutorial) and 4 of 5,253 (You Don't Know JS). The unseen sets were scored once. After that one rule was removed, because it
+flagged `docs/../README.md` in the bundled dev split; scoring again gave the same results on every unseen set.
+
 ### Requests of the Nuclei scanner
 
 [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) (`243ea17`) describes what a widely used
@@ -257,9 +281,13 @@ HttpParams values 3.4 and 2.0 times, and on Turkish tutorial paragraphs 2.7 and 
 - **Shell code in documentation**, such as `mkfifo /tmp/a; sh a.sh`, is flagged like an attack.
 - **SQL.** Heavy-query delays other than `generate_series`, and stacked `begin … end`, are
   missed, as are single probe characters such as `'`.
-- **Single `../`** outside a parameter, or before an image, style or script; unusual absolute paths, doubled-percent encodings (`%%32%%66`) and
-  base64-wrapped payloads are missed.
-- **Remote file inclusion** and browser-specific historical XSS are not covered.
+- **Single `../`** outside a parameter, inside a path (`a/../b.php`), or before an image, style or script is missed, as are relative names without `..`
+  (`config/database.yml` as a request) and full paths of files whose name says nothing, such as `/home/a/notes.txt`.
+- **Full paths of the visitor's own files** are flagged if they look like settings or logs of a server, such as
+  `C:\Program Files\App\app.ini`. Exempt fields of support tools that ask for them.
+- **Remote file inclusion** is noticed by the name of the parameter. `?page=http://…/x.php`, `?url=…` and an address without a file name are
+  missed, because sharing links and statistics look identical. `?file=https://…/x.php` is flagged even if it is meant as a download.
+- Browser-specific historical XSS is not covered.
 - **SSTI recall fell** on the public list: a bare `{{ x }}` is now `LOW`, since
   templates and mail-merge text use it.
 - `LOW` findings still appear on ordinary text with code; filter at `MEDIUM` for alerts.
@@ -272,6 +300,7 @@ Not included here; clone them and pass the files to `--external`.
 |---|---|---|
 | swisskyrepo/PayloadsAllTheThings | `22a2a5f0` | attack lists (`Intruder` folders) |
 | danielmiessler/SecLists | `66bc23da` | attack lists (`Fuzzing`), user agents |
+| danielmiessler/SecLists | `19ed1ea6` | attack lists after 1.4.0 |
 | Morzeux/HttpParamsDataset | `926670a7` | labelled parameter values |
 | faizann24/Fwaf-Machine-Learning-driven-Web-Application-Firewall | `9c92866c` | good and bad queries |
 | mdn/content | `b7f09303` | tutorial paragraphs |
