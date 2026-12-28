@@ -2,7 +2,7 @@
 Command-line interface for sentineld.
 
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
-                   [--sigma RULES] [--score] [--ignore ENTRY]
+                   [--sigma RULES] [--score] [--ignore ENTRY] [--follow --notify URL]
     sentineld block ACCESS_LOG [--format list|nftables|nginx|apache] [--allow CIDR]
     sentineld panel [--log ACCESS_LOG] [--port N]
     sentineld scan "GET" "/path?x=..." [--body STR] [--score] [--ignore ENTRY]
@@ -20,6 +20,7 @@ when the request as a whole is suspicious, and with 0 otherwise.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -39,6 +40,7 @@ from .exceptions import IgnoreList, read_entries
 from .host_scan import scan_host
 from .live import LiveAnalyzer, follow
 from .net_sentry import NetSentry
+from .notify import DEFAULT_EVERY, SHAPES, Notifier, read_url
 from .responses import scan_response
 from .panel import Panel, find_log
 
@@ -121,10 +123,25 @@ def _log_options(args) -> dict:
             "trusted_proxies": args.trusted_proxy or []}
 
 
-def _cmd_follow(args) -> int:
-    """Report each finding as soon as its line arrives, one per output line."""
-    options = _log_options(args)
-    live = LiveAnalyzer(**options)
+def _notifier(args):
+    """What sends alerts to a webhook, or None if that was not asked for."""
+    given = [args.notify_format, args.notify_every, args.notify_name, args.notify_addresses or None]
+    if args.notify is None:
+        if any(option is not None for option in given):
+            raise ValueError("the --notify-... options need --notify")
+        return None
+    if not args.follow:
+        raise ValueError("--notify needs --follow")
+    url = read_url(args.notify)
+    if url.startswith("https:") and args.notify.strip().startswith("https:"):
+        print("note: other users of this machine can see the URL in the list of processes; --notify env:NAME or "
+              "file:PATH hides it", file=sys.stderr)
+    return Notifier(url, args.notify_format or "json", DEFAULT_EVERY if args.notify_every is None else args.notify_every,
+                    args.notify_name or "", args.notify_addresses)
+
+
+def _watch(args, live: LiveAnalyzer, notifier) -> bool:
+    """Report each finding as soon as its line arrives; whether there was any."""
     alerted = False
     try:
         for line in _stdin() if args.access_log == "-" else follow(args.access_log):
@@ -135,10 +152,20 @@ def _cmd_follow(args) -> int:
                 alerted = True
                 text = "{time} {severity:<8} {ip} {category}/{technique}: {description}".format(**alert)
                 print(json.dumps(alert) if args.json else printable(text), flush=True)
+                if notifier:
+                    notifier.add(alert)
             if live.unparsed_lines > before == 0:
                 print("warning: a line in an unknown format was not analysed", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         pass
+    return alerted
+
+
+def _cmd_follow(args) -> int:
+    options = _log_options(args)
+    live = LiveAnalyzer(**options)
+    with _notifier(args) or contextlib.nullcontext() as notifier:
+        alerted = _watch(args, live, notifier)
     _tell_ignored(options["ignore"])
     _tell_uncounted(live.correlations)
     if live.unparsed_lines:
@@ -151,6 +178,7 @@ def _cmd_follow(args) -> int:
 def _cmd_logs(args) -> int:
     if args.follow:
         return _cmd_follow(args)
+    _notifier(args)             # an option that would do nothing is an error
     options = _log_options(args)
     analyzer = LogAnalyzer(**options)
     if args.access_log == "-":
@@ -344,6 +372,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="your proxy's address or range; take the client from X-Forwarded-For (repeatable)")
     pl.add_argument("--sigma", action="append", metavar="RULES",
                     help="also apply Sigma rules for web servers, from a file or folder (repeatable)")
+    pl.add_argument("--notify", metavar="URL",
+                    help="with --follow, send a summary of the alerts to this webhook; env:NAME or file:PATH "
+                         "reads the URL from there")
+    pl.add_argument("--notify-format", choices=SHAPES, help="what the webhook accepts (default json)")
+    pl.add_argument("--notify-every", type=float, metavar="SECONDS",
+                    help=f"at most one message in this time (default {DEFAULT_EVERY:.0f})")
+    pl.add_argument("--notify-name", metavar="NAME", help="send this name along, to tell servers apart")
+    pl.add_argument("--notify-addresses", action="store_true", help="send up to 3 client addresses per kind of attack too")
     pl.set_defaults(func=_cmd_logs)
 
     pb = sub.add_parser("block", help="list addresses to block, worked out from an access log (applies nothing)")

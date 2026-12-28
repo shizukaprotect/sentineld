@@ -11,6 +11,8 @@
 - Releases get a wheel, an sdist and `SHA256SUMS`.
 - `sentineld.middleware`: watches the requests of a Flask, Django, FastAPI or other WSGI or ASGI app from the inside, form
   fields and JSON included. It writes to the log or calls a function of yours, and never blocks or changes a request.
+- `logs --follow --notify URL`: a summary of the alerts for a webhook, as JSON or as text for Slack, Discord or ntfy, at most
+  once a minute. Counts and kinds of attack are sent, addresses only with `--notify-addresses`, and nothing from the log's text.
 
 ## 1.4.0
 
