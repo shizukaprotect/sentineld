@@ -94,6 +94,14 @@ sentineld agents run . --log access.log                # projeyi tara ve logla e
 Her komuta `--json` ekleyebilirsin. Çıkış kodları: `0` temiz, `1` bulgu var, `2` hata veya eksik tarama. `scan --score`
 ile `1`, isteğin bütün olarak şüpheli olduğunu gösterir. `response` yalnızca dosyayı okur, hiçbir yere istek göndermez.
 
+Logun yalnızca bir bölümüne bakmak için süre, tarih ya da saat ver. `+03:00` gibi bir saat farkı yazmazsan saat, logda
+yazıldığı gibi kabul edilir; `--until` ile verilen gün de dahildir:
+
+```sh
+sentineld logs access.log --since 24h
+sentineld logs access.log --since 2026-12-01 --until 2026-12-03T14:30
+```
+
 Sitendeki bir uyarının zararsız olduğunu biliyorsan dışarıda bırak, istersen yalnızca tek sayfa veya parametre için.
 Yanlış yazılan kayıt hata verir, yok sayılanların sayısı yazılır:
 
