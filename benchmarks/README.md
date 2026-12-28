@@ -198,6 +198,28 @@ Values that a template computes were replaced by plain words, so some requests l
 On the benign sets of the table above, two paragraphs of the Turkish JavaScript tutorial are new, both with
 `alert(document.cookie)` in the code (1.14% → 1.18%). The others and the bundled corpus did not change.
 
+### Command forms after 1.4.0
+
+Before (1.4.0, `7d88aa9`) and after, value mode, threshold `MEDIUM`. The list is `Command Injection/Intruder/*.txt` of PayloadsAllTheThings
+(`22a2a5f0`) and `Fuzzing/command-injection-commix.txt` of SecLists (`19ed1ea6`), one value per line, without duplicates. A value belongs to the
+half that was read if the first byte of the SHA-256 of its text is below 128. No value was copied into this project.
+
+| Attack list | n | recall | classified |
+|---|---:|---:|---:|
+| Command injection, read half | 4389 | 98.8% → 99.2% | 98.5% → 99.1% |
+| **Command injection, unseen half** | 4369 | 98.8% → **99.2%** | 98.7% → 99.1% |
+| HttpParams command injection, unseen | 89 | 66.3% → 67.4% | 64.0% → 67.4% |
+| Nuclei templates tagged `rce`, unseen half, log | 509 | 16.5% → 17.3% | |
+| Nuclei templates tagged `rce`, unseen half, request | 509 | 63.3% → 65.6% | |
+
+A small gain: the public lists were nearly exhausted, and HttpParams rose by a single value. Most of the new forms come from no list, so these
+rows say little about them. HttpParams' 19,304 benign values gave no false positive before or after, and the Turkish JavaScript tutorial (201 of 14,999
+paragraphs with code) and You Don't Know JS (4 of 5,253) gave the same ones as before.
+
+Together with the work on paths and files, scored on the same values: HttpParams SQL injection 95.7%, XSS 74.8%, command injection 67.4%, traversal 58.6%;
+all tagged Nuclei templates of the unseen half (2,115) 53.1% → 54.2% in a log and 78.7% → 80.2% as a request. Values per second fell by
+roughly 15 to 25% on a busy machine.
+
 ### Speed
 
 On the bundled holdout about 47,000 → 16,000 values per second on one
@@ -229,8 +251,10 @@ HttpParams values 3.4 and 2.0 times, and on Turkish tutorial paragraphs 2.7 and 
 - **Quoting an attack.** "What does ' OR 1=1 mean" is flagged.
 - **Plain internal URLs.** `http://localhost/admin` and private addresses are only
   `LOW`, because development callbacks look identical.
-- **Bare commands.** `id` or `ping -i 30 host` with no shell separator,
-  are missed.
+- **Bare commands.** `id` or `ping -i 30 host` with no shell separator are missed, unless the parameter is called `cmd`, `command`,
+  `exec`, `run` or similar. `cmd=ls` alone is missed too, because file managers send it. After a word instead of an address, `x&dir`, `x;who`
+  and `x;echo abc` are missed, because lists and sentences look identical.
+- **Shell code in documentation**, such as `mkfifo /tmp/a; sh a.sh`, is flagged like an attack.
 - **SQL.** Heavy-query delays other than `generate_series`, and stacked `begin … end`, are
   missed, as are single probe characters such as `'`.
 - **Single `../`** outside a parameter, or before an image, style or script; unusual absolute paths, doubled-percent encodings (`%%32%%66`) and

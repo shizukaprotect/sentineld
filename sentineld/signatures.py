@@ -618,6 +618,15 @@ _PHP_CALL = (r"(?:system|(?:shell_)?exec|passthru|popen|p?fsockopen|proc_open|pc
 _ADMIN_TOOL = (r"(?:apt(?:-get|itude)?|dnf|yum|pacman|pip3?|docker|kubectl|helm|ansible(?:-\w{1,20})?|terraform|tcpdump|nmap|masscan|crontab"
                r"|user(?:add|mod|del)|iptables|ssh|scp|rsync|tmux|vim?|nano|gdb|strace|cpulimit|bridge)")
 
+# What may stand before a separator where the value is a host, a number or a name, not a sentence.
+_WORD_BEFORE = r"(?:^|=)[\w.:-]{0,60}"
+_ADDRESS = r"(?:(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}|\blocalhost)"
+# Commands too short or too common to mean anything outside the places below.
+_CMD_SHORT = r"(?:id|ls|dir|ps|pwd|who|w|ver|env|set|date|hostname|uptime|last|history|users|groups|df|du|sort|reboot|halt|poweroff|printenv|uname|whoami|ifconfig|ipconfig)"
+_PHP_PROOF = r"(?:" + _PHP_CALL + r"|phpinfo|print(?:_r)?|var_dump|md5|sleep|die|exit)"
+_SCRIPT = r"[\w./\\-]{1,60}\.(?:py|pl|php|rb|sh|js|vbs|ps1|bat|elf)\b"
+_FOLDER = r"/(?:etc|home|tmp|var|usr|opt|root|proc|dev|s?bin|srv|mnt|boot|lib|sys|app|www)/"
+
 _CMDI = [
     ("shell_metachars",
      re.compile(r"(?:;|\||&&|&\s|(?:^|=)&|=`)\s*" + _CMD + r"|&\s*" + _CMD_STRONG + r"|=\s?`" + _CMD_WORD + r"\b[^`]{0,200}`|(?<![\w\s])[|;]\s?id\s?[|;]"
@@ -754,6 +763,52 @@ _CMDI = [
                 r"|(?:^|[;|&=])\s?(?:start-process|get-content|get-childitem|remove-item|set-executionpolicy|add-mppreference|set-mppreference|get-process|stop-process"
                 r"|copy-item|start-bitstransfer|get-wmiobject|get-ciminstance|new-localuser|out-file)\s(?:[-'\"$.~/]|[a-z]:|[\w-]{1,40}[.\\/])"),
      Severity.MEDIUM, "PowerShell cmdlet that downloads or runs code."),
+    # "&id" and "|id" alone are LOW, see _shell_severity. These say more about where they stand.
+    ("chained_command",
+     re.compile(_ADDRESS + r"\s?(?:(?:;|\|\||&&)\s?" + _CMD_SHORT + r"\s?;?" + _END + r"|(?:;|\|{1,2}|&&)\s?(?:echo\s\S|expr\s\d))|^" + _ADDRESS + r"\s?&\s?(?:" + _CMD_SHORT + r"\s?$|echo\s\S)"
+                r"|" + _WORD_BEFORE + r"(?:\|\||&&)(?:id|ls|dir|pwd|ps|ver|whoami|hostname)(?:\|\||&&|;|\#)?" + _END
+                + r"|" + _WORD_BEFORE + r"(?:;|\|{1,2}|&{1,2})\s?[({]\s?" + _CMD_SHORT + r"(?:\s[^&=(){}]{1,80})?\s?;?\s?[)}]" + _END
+                + r"|(?:^|=)[\w.:-]{0,60}['\"][)\s]{0,3}(?:;|\|{1,2}|&{1,2})\s?(?:id|ls|dir|pwd|ps|ver|whoami|hostname)\s?(?:(?:;|\|{1,2}|&{1,2}|\#)\s?['\"\#]?)?" + _END
+                + r"|\$\(\s?`\s?(?:" + _CMD_SHORT + r"|curl|wget|cat|ping|nslookup)\b"
+                r"|[;|]\s?(?:id|ls|pwd|ps|w|who|hostname)\s?(?:;?\s?\#\s?" + _END + r"|\d?>\s?[/&]|\d>\s?\w)"),
+     Severity.HIGH, "Short command after an address, or set off so that nothing else fits."),
+    ("chained_tool",
+     re.compile(r"(?:;|\|{1,2}|&&)\s?(?:(?:dig|tracert|tracepath)\s[@\w-]{1,60}\.\w|(?:arp|sudo)\s-[a-z]" + _END + r"|su\s-\w{0,8}" + _END + r"|route\s(?:print|-n)\b|openssl\s(?:s_client|enc|req)\s-"
+                r"|(?:[ef]?grep|g?awk|sed|cut|sort|head|tail|strings|od|xxd|nl)\s[^;|&]{1,60}\s" + _FOLDER + r"|export\s\w{1,30}=\S|shutdown\s[/-][a-z]\b|expr\s\d{1,9}\s[*+-]\s\d"
+                r"|(?:which|command\s-v)\s(?:nc|ncat|curl|wget|python\d?|perl|php|ruby|bash|gcc|socat|busybox)" + _END + r"|(?:test|\[)\s-[a-z]\s[\"']?[/$]|(?:\.|source)\s+(?:~|\.)?/\w"
+                r"|(?:python[23]?|perl|php\d?|ruby|(?:ba|da|z|k)?sh|cscript)\s+(?:-\w\s)?" + _SCRIPT + r"|\./" + _SCRIPT + r"|(?:tftp|ftpget|ftpput)\s(?:-\w|[\w.-]{1,60}\s)"
+                r"|(?<!&&)(?<!&&\s)cd\s+" + _FOLDER[:-1] + r"\b|/(?:var/tmp|tmp|dev/shm)/[\w./-]{1,60}" + _END + r"|\s?(?:head|tail|more|less|nl|tac|xxd|strings)\s[\w-]{1,40}\.(?:php|conf|ini|env|log|py|sh)" + _END + r")"),
+     Severity.HIGH, "Separator followed by a system tool with an option or a path."),
+    ("windows_command",
+     re.compile(r"[;|&]\s?(?:ping\s-n\s\d|timeout\s(?:/t\s)?\d{1,5}" + _END + r"|waitfor\s/|netsh\s(?:adv)?(?:firewall|interface|wlan)\b|sc(?:\.exe)?\s(?:query|create|stop|start|delete|config)\b|icacls\s\S"
+                r"|findstr\s/|cmdkey\s/|(?:query|quser)\s?(?:user|session)?" + _END + r"|dir\s+(?:/\w|[c-z]:)|del\s+/|(?:rd|rmdir)\s+/s|taskkill\s/|echo\s+%\w{1,40}%"
+                r"|net\s(?:user|localgroup|accounts|share|view|start)(?:\s[^&|;]{0,80}/(?:add|delete|del|domain|active:\w{2,3}))?" + _END + r")"
+                r"|\[(?:system\.)?(?:diagnostics\.process|reflection\.assembly|convert|io\.file|net\.webrequest|activator)\]::\w|[&.]\s?\(\s?(?:gcm|get-command)\b|(?:^|[=;|&(])\s?\$env:\w{2,30}"
+                r"|(?:[;|&]|\$\(|&\()\s?(?:get-(?:childitem|process|service|computerinfo|localuser|aduser|command|item|location)|gci|gwmi|gps)\s?(?:[|;)]|\s[-c-z.$][:\w\\]|" + _END + r")"
+                r"|(?:^|[;|&=(])\s?iex\s?[$(\"'&]|(?:^|=)net\s(?:user|localgroup)\s[^&|;=]{1,80}\s/(?:add|delete|del|domain)\b"
+                r"|(?:^|=)(?:ipconfig|tasklist|whoami|systeminfo)\s/\w{1,12}" + _END),
+     Severity.HIGH, "Windows or PowerShell command after a separator."),
+    # The name of the parameter says that a command is expected. File managers send cmd=ls and cmd=ping.
+    ("command_parameter",
+     re.compile(r"(?:^|[?&;]|[{,]\s?\")(?:[\w.\[-]{1,20}[_.\[-])?(?:cmd|command|exec|execute|syscmd|run|shell|shell_?cmd)(?:\[\w{0,20}\]|\])?(?:=|\"\s?:\s?\")\s?"
+                r"(?:(?:id|whoami|ifconfig|ipconfig|uname|netstat|systeminfo|tasklist|hostname|printenv|phpinfo|pwd|dir|ps|uptime|lsblk|w|who)(?:\s+[/-]{1,2}\w[\w:-]{0,20}){0,3}\s?(?:\"|" + _END + r")"
+                r"|(?:sleep|timeout)\s\d{1,5}\s?(?:\"|" + _END + r")|net\s(?:user|localgroup|view|share)\b|(?:ls|cat|rm|wget|curl|nc|ping|nslookup|dig|type|python\d?|perl|php|find|grep|chmod|echo|touch)\s+\S)"
+                r"|(?:[?&;]|[{,]\s?\")(?:cmd|command|exec|entrypoint)(?:=|\"\s?:\s?\")(?:/bin/)?(?:(?:ba|da|z|k)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh|nc|ncat)(?:\"|" + _END + r")"),
+     Severity.MEDIUM, "Parameter for a command that holds one."),
+    ("server_side_include",
+     re.compile(r"<!--\s?\#\s?(?:exec\s+(?:cmd|cgi)\s?=|include\s+(?:virtual|file)\s?=\s?['\"]?(?:/|\.\.)|printenv\b)"),
+     Severity.HIGH, "Server-side include that runs a command or reads a file."),
+    # Backslash and letter as typed: some programs turn them into a line break later.
+    ("escaped_newline",
+     re.compile(r"(?:^|=)[\w.:'\"-]{0,60}(?:\\[nr]){1,2}\s?(?:" + _CMD_PATH + r"\w|(?:" + _CMD_SHORT + r"(?:\s[-/|>][^&=]{0,200})?|(?:curl|wget|sleep|ping|cat|nslookup|echo)\s[^&=]{1,200})(?:\\[nr]|\s?[;\#|])?" + _END + r")"),
+     Severity.HIGH, "Written-out line break followed by a shell command."),
+    ("code_execution",
+     re.compile(r"(?:^|[=\"'{])\s?\$\{\s?@?" + _PHP_PROOF + r"\s?\(|^[^'\"]{0,300}['\"][)\]}]{0,4}\s?[;.]\s?@?(?:" + _PHP_PROOF + r"\s?\(|echo\s(?:['\"`]|" + _PHP_PROOF + r"\s?\())"
+                r"|\bfilter(?:\[\w{0,10}\])=(?:system|exec|passthru|shell_exec|assert|call_user_func|phpinfo)" + _END),
+     Severity.MEDIUM, "PHP call in the middle of a string, or named as a filter."),
+    ("argument_injection",
+     re.compile(r"(?:^|=)--?(?:output(?:-document)?|post-file|body-file|upload-file|use-askpass|init-script|eval-command)(?:=|\s)\s?@?" + _FOLDER + r"\w"),
+     Severity.MEDIUM, "Program option that reads or writes a file of the server."),
 ]
 
 _SEP = r"(?:[/\\]|0x2f|0x5c){1,4}"
@@ -1021,11 +1076,17 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "shell_glob": [("/", "? * [")],
     "shell_construct": [("<( <<< {cat, {ls, {curl, {wget, {nc, {ping, {echo, ()",)],
     "windows_command": [("% exist defined errorlevel certutil bitsadmin regsvr32 mshta iex .downloadstring powershell",),
-                        ("invoke- net.webclient",)],
+                        ("invoke- net.webclient",), (), (),
+                        ("; | & $( ]:: gcm get- $env: iex net~ ipconfig tasklist whoami systeminfo",)],
+    "argument_injection": [(), ("-output -post-file -body-file -upload-file -use-askpass -init-script -eval-command",)],
     "script_upload": [("=", '"', ".", "filename")],
     "code_execution": [("( <?php", "system exec passthru popen proc_open phpinfo getruntime <?php"),
-                       ("( <?",), ("child_process process. ._load function",)],
-    "chained_tool": [(), ("; | && -wrapper",)],
+                       ("( <?",), ("child_process process. ._load function",), ("${ ' \" filter", "( echo filter")],
+    "chained_tool": [(), ("; | && -wrapper",), ("; | &&",)],
+    "chained_command": [("; | & $(",)],
+    "command_parameter": [("= \"", "cmd command exec run shell entrypoint")],
+    "server_side_include": [("<!--", "#")],
+    "escaped_newline": [("\\n \\r",)],
     "reverse_shell_hint": [("/dev/tcp/ -i -e mkfifo", "/dev/tcp/ bash nc mkfifo")],
     "dot_dot_slash": [("..", "/ \\ 0x"), ("..", "= :", "/ \\ 0x"), ("..", "/ \\ 0x")],
     "sensitive_file": [

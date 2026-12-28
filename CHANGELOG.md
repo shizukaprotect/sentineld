@@ -22,6 +22,9 @@
   `LogAnalyzer(period=...)`.
 - `logs --html report.html` also writes a report in plain words, in English or Turkish (`--lang tr`), as one file that loads
   nothing and runs no scripts. In Python: `sentineld.html_report.Report`.
+- More command injection: short commands after an address or set off by brackets or quotes (`192.0.2.1||id`, `a;(id)`), a parameter such as
+  `cmd` or `exec` that holds a command (`command_parameter`, MEDIUM), more Unix, Windows and PowerShell tools after a separator, scripts
+  started by name, server-side includes, a written-out `\n` before a command, and PHP calls inside a string.
 
 ## 1.4.0
 
