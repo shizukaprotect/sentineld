@@ -1,7 +1,7 @@
 """
 Reading what the Common/Combined pattern in :mod:`~sentineld.log_analyzer` does not
-cover: JSON access logs, IIS and AWS load balancers, times in several notations, and
-client addresses behind proxies.
+cover: JSON access logs, IIS, CloudFront and AWS load balancers, times in several notations,
+and client addresses behind proxies. Other text formats are in :mod:`~sentineld.text_formats`.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from urllib.parse import unquote, unquote_plus
 
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
@@ -19,22 +20,33 @@ Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 _REQUEST = re.compile(r"(?P<method>[A-Za-z]+)\s+(?P<path>\S.*)$")
 _PROTOCOL = re.compile(r"HTTP/[\d.]+$")
 _TIME_FMT = "%d/%b/%Y:%H:%M:%S %z"
+_LOCAL_TIME = re.compile(r"\d\d/[A-Z][a-z]{2}/\d{4}:\d\d:\d\d:\d\d\.\d{1,6}$", re.ASCII)
 _ISO = re.compile(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:[.,](\d{1,9}))?\s*(?:([zZ])|([+-]\d\d):?(\d\d))?$")
 
-# Names are compared in lower case and without punctuation, best source first: nginx
-# (whose names are up to the administrator), Caddy, Traefik and Cloudflare Logpush.
-_IP = ("clientip", "remoteaddr", "remoteip", "clienthost", "clientaddr", "srcip", "ip")
+# Names are compared in lower case and without punctuation, best source first: nginx (whose names
+# are up to the administrator), Caddy, Traefik, Envoy, Cloudflare Logpush, Akamai DataStream, Fastly,
+# Google Cloud, Azure and AWS API Gateway.
+# "clientIp" of Azure Front Door is what X-Forwarded-For claims; "socketIp" is who connected.
+_IP = ("socketip", "clientip", "remoteaddr", "remoteip", "clienthost", "clientaddr", "srcip", "ip", "cliip",
+       "downstreamremoteaddress")
 _FORWARDED = ("httpxforwardedfor", "xforwardedfor", "requestxforwardedfor", "xff")
 _LINE = ("request", "requestline")
-_TARGET = ("requesturi", "clientrequesturi", "requestpath", "uri", "url", "path", "clientrequestpath")
-_QUERY = ("args", "querystring", "query")
-_METHOD = ("requestmethod", "clientrequestmethod", "method")
-_STATUS = ("status", "statuscode", "downstreamstatus", "edgeresponsestatus", "responsecode", "responsestatus")
-_SIZE = ("bodybytessent", "bytessent", "downstreamcontentsize", "edgeresponsebytes", "responsesize", "size", "bytes")
+_FULL_TARGET = ("originalrequesturiwithargs", "requesturi", "clientrequesturi", "requesturl")
+_TARGET = ("requestpath", "uri", "url", "path", "clientrequestpath", "reqpath", "resourcepath")
+_QUERY = ("args", "querystring", "query", "requestquery", "querystr")
+_METHOD = ("requestmethod", "clientrequestmethod", "method", "httpmethod", "reqmethod")
+_STATUS = ("status", "statuscode", "downstreamstatus", "edgeresponsestatus", "responsecode", "responsestatus",
+           "httpstatus", "httpstatuscode")
+_SIZE = ("bodybytessent", "bytessent", "downstreamcontentsize", "edgeresponsebytes", "responsesize", "size", "bytes",
+         "responsebodysize", "responselength", "sentbytes", "responsebytes", "responsebodybytes", "totalbytes")
 _AGENT = ("httpuseragent", "useragent", "requestuseragent", "clientrequestuseragent", "agent", "ua")
 _REFERER = ("httpreferer", "referer", "requestreferer", "clientrequestreferer", "httpreferrer", "referrer")
 _TIME = ("timeiso8601", "timestamp", "time", "timelocal", "ts", "msec", "startutc", "startlocal",
-         "edgestarttimestamp", "datetime", "date")
+         "edgestarttimestamp", "datetime", "date", "starttime", "timegenerated", "reqtimesec", "requesttimeepoch")
+# Some logs keep the request in an object of its own: Caddy, Google Cloud, Azure.
+_INNER = ("request", "httprequest", "properties")
+# Headers that the log names after what the visitor sent. The others could pass for a field.
+_HEADERS = ("useragent", "referer", "referrer", "xforwardedfor")
 
 
 # --------------------------------------------------------------------------- #
@@ -50,6 +62,8 @@ def parse_time(value: Any) -> Optional[datetime]:
         pass
     m = _ISO.match(text)
     try:
+        if _LOCAL_TIME.match(text):             # HAProxy names no zone; most likely the log is read where it was written
+            return datetime.strptime(text, "%d/%b/%Y:%H:%M:%S.%f").astimezone()
         if m:                   # Python 3.9 reads neither "Z", "+0300" nor nanoseconds
             zone = "+00:00" if m[4] or not m[5] else f"{m[5]}:{m[6]}"
             return datetime.fromisoformat(f"{m[1]}T{m[2]}.{(m[3] or '')[:6]:0<6}{zone}")
@@ -77,7 +91,7 @@ def parse_networks(items: Iterable[str]) -> List[Network]:
     return [ipaddress.ip_network(item.strip(), strict=False) for item in items]
 
 
-def _bare(text: str) -> str:
+def bare_address(text: str) -> str:
     """An address without port, brackets or quotes."""
     text = text.strip().strip('"')
     m = re.match(r"\[([^\]]*)\](?::\d+)?$", text) or re.match(r"([\d.]+):\d+$", text)
@@ -87,10 +101,15 @@ def _bare(text: str) -> str:
 @functools.lru_cache(maxsize=4096)
 def _address(text: str):
     try:
-        ip = ipaddress.ip_address(_bare(text))
+        ip = ipaddress.ip_address(bare_address(text))
     except ValueError:
         return None
     return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def is_address(text: str) -> bool:
+    """Whether this is an IP address, also with a port."""
+    return _address(text) is not None
 
 
 def client_address(peer: str, forwarded: str, trusted: Sequence[Network]) -> str:
@@ -149,19 +168,26 @@ def _number(value: Any) -> Optional[int]:
         return None
 
 
+def _name(key: Any) -> str:
+    return re.sub(r"[\W_]", "", str(key)).lower()
+
+
 def _names(data: dict) -> Dict[str, Any]:
-    return {re.sub(r"[\W_]", "", str(k)).lower(): v for k, v in data.items() if v is not None}
+    return {_name(k): v for k, v in data.items() if v is not None}
 
 
 def _fields(data: dict) -> Dict[str, Any]:
+    if "DownstreamStatus" in data:              # Traefik: "request_Status" is a header that somebody sent
+        data = {k: v for k, v in data.items() if k[:8] != "request_" or _name(k[8:]) in _HEADERS}
     out = _names(data)
-    request = out.get("request")
-    if isinstance(request, dict):               # Caddy
-        inner = _names(request)
-        headers = inner.pop("headers", None)
-        del out["request"]
-        out.update(inner)
-        out.update({"http" + k: v for k, v in _names(headers).items()} if isinstance(headers, dict) else {})
+    for name in _INNER:
+        if isinstance(out.get(name), dict):
+            inner = _names(out.pop(name))
+            headers = inner.pop("headers", None)
+            out.update(inner)
+            if isinstance(headers, dict):
+                out.update({"http" + k: v for k, v in _names(headers).items() if k in _HEADERS})
+            break
     return out
 
 
@@ -172,19 +198,25 @@ def _target(fields: Dict[str, Any]) -> Optional[Tuple[str, str]]:
 
     method, line = first(_METHOD), first(_LINE)
     # nginx's $uri is decoded, rewritten and lacks the query, so the request line is better.
-    target = first(_TARGET[:2])
+    target = first(_FULL_TARGET)
     if not target and line is not None:         # also a request nginx could not parse
         return split_request(line)
     if target is None:
-        target = first(_TARGET[2:])
-        if target is None:
-            return None
-        query = first(_QUERY)
-        if query and query != "-" and "?" not in target:
-            target += "?" + query.lstrip("?")
+        target = first(_TARGET)
+    if target is None:
+        return None
+    query = first(_QUERY)
+    if query and query != "-" and "?" not in target:
+        target += "?" + query.lstrip("?")
     target = re.sub(r"^https?://[^/?#]*", "", target)       # $scheme://$host$request_uri
     # "-": the log does not record methods, which says nothing about the request.
     return method or (split_request(line)[0] if line else "") or "-", target
+
+
+def _visitor_headers(agent: Any, referer: str, encoded: bool) -> Tuple[Optional[str], str]:
+    """(user agent or None if the log has none, referrer). Akamai encodes both."""
+    text = None if agent is None else _text(agent)
+    return (text and unquote_plus(text), unquote(referer)) if encoded else (text, referer)
 
 
 def parse_json(line: str) -> Optional[Dict[str, Any]]:
@@ -195,20 +227,25 @@ def parse_json(line: str) -> Optional[Dict[str, Any]]:
     def first(names):
         return next((fields[n] for n in names if n in fields), None)
 
-    ip = next((a for a in (_bare(_text(fields.get(n))) for n in _IP) if a not in ("", "-")), "")
+    if "cip" in fields and "csuristem" in fields:       # CloudFront can write its columns as JSON
+        return _w3c_parts({k: _text(v) for k, v in fields.items()})
+    ip = next((a for a in (bare_address(_text(fields.get(n))) for n in _IP) if a not in ("", "-")), "")
     request, status = _target(fields), _number(first(_STATUS))
     if not ip or request is None or status is None:
         return None
-    agent = first(_AGENT)
+    agent, referer = _visitor_headers(first(_AGENT), _text(first(_REFERER)), encoded="cliip" in fields)
+    time = first(_TIME)
+    if time is None and "/" in _text(fields.get("requesttime")):    # a time in API Gateway, a duration in nginx
+        time = fields["requesttime"]
     return {
-        "ip": ip, "time": parse_time(first(_TIME)), "method": request[0], "path": request[1],
-        "status": status, "size": _number(first(_SIZE)) or 0, "referer": _text(first(_REFERER)),
-        "ua": None if agent is None else _text(agent), "forwarded": _text(first(_FORWARDED)),
+        "ip": ip, "time": parse_time(time), "method": request[0], "path": request[1],
+        "status": status, "size": _number(first(_SIZE)) or 0, "referer": referer,
+        "ua": agent, "forwarded": _text(first(_FORWARDED)),
     }
 
 
 # --------------------------------------------------------------------------- #
-# IIS (W3C extended log format)
+# IIS and CloudFront (W3C extended log format)
 # --------------------------------------------------------------------------- #
 
 _DIRECTIVE = re.compile(r"#(Software|Version|Date|Start-Date|End-Date|Remark|Fields):", re.IGNORECASE)
@@ -218,6 +255,12 @@ _DAY = re.compile(r"\d{4}-\d\d-\d\d[ \t]")
 # For lines that come without their heading, as from a pipe that was opened too late.
 _IIS = "date time sip csmethod csuristem csuriquery sport csusername cip csuseragent csreferer scstatus scsubstatus scwin32status timetaken"
 _IIS_COLUMNS = {len(names): names for names in (tuple(_IIS.split()), tuple(_IIS.replace(" csreferer", "").split()))}
+
+# CloudFront has a heading in every file, which "cat" or a collector may have dropped. Columns are only added at the end.
+_CLOUDFRONT = tuple((
+    "date time xedgelocation scbytes cip csmethod cshost csuristem scstatus csreferer csuseragent csuriquery cscookie "
+    "xedgeresulttype xedgerequestid xhostheader csprotocol csbytes timetaken xforwardedfor").split())
+_CLOUDFRONT_LINE = re.compile(r"\d{4}-\d\d-\d\d\t\d\d:\d\d:\d\d\t[A-Z]{3}\d")
 
 # Windows sign-in takes several requests, and IIS logs the first ones as refused although nobody
 # gave a wrong password: 401.2 asks for credentials, this Win32 code asks for the next step.
@@ -232,10 +275,12 @@ def is_heading(line: str) -> bool:
 
 
 class W3CReader:
-    """IIS names its columns in a ``#Fields:`` line, so reading a line takes what came before it."""
+    """What the earlier lines of a log say about the next one. IIS and CloudFront name their
+    columns in a ``#Fields:`` line."""
 
     def __init__(self) -> None:
         self._columns: Tuple[str, ...] = ()
+        self.host_first = False     # the lines start with a host or a header, and the client comes second
 
     def reads(self, text: str) -> bool:
         """Whether a line may be in this format. If so, no other is tried first: IIS writes
@@ -251,28 +296,41 @@ class W3CReader:
         # Not split(): a decoded address may hold other kinds of space, which would shift the columns.
         values = text.split("\t" if "\t" in text else " ")
         columns = self._columns or _IIS_COLUMNS.get(len(values), ())
+        if not self._columns and len(values) >= len(_CLOUDFRONT) and _CLOUDFRONT_LINE.match(text):
+            columns, values = _CLOUDFRONT, values[:len(_CLOUDFRONT)]
         if len(columns) != len(values):
             return None
-        row = dict(zip(columns, values))
-        ip, target, status = _bare(row.get("cip", "")), _w3c_target(row), row.get("scstatus", "")
-        if ip in ("", "-") or target is None or not re.match(r"\d{3}$", status, re.ASCII):
+        parts = _w3c_parts(dict(zip(columns, values)))
+        if parts and not self._columns and not is_address(parts["ip"]):     # a guess at the columns
             return None
-        if not self._columns and _address(ip) is None:                      # a guess at the columns
-            return None
-        return {
-            "ip": ip, "time": parse_time(f"{row.get('date')} {row.get('time')}"),
-            # "-" as the method: the log does not record it, which says nothing about the request.
-            "method": _w3c_text(row, "csmethod") if "csmethod" in row else "-", "path": target,
-            "status": int(status), "size": _number(row.get("scbytes")) or 0, "referer": _w3c_text(row, "csreferer"),
-            "ua": (_w3c_text(row, "csuseragent") or "-") if "csuseragent" in row else None,
-            "forwarded": _w3c_text(row, "csxforwardedfor") or _w3c_text(row, "xforwardedfor"),
-            "challenge": _is_challenge(row),
-        }
+        return parts
+
+
+def _w3c_parts(row: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    ip, target, status = bare_address(row.get("cip", "")), _w3c_target(row), row.get("scstatus", "")
+    if ip in ("", "-") or target is None or not re.match(r"\d{3}$", status, re.ASCII):
+        return None
+    return {
+        "ip": ip, "time": parse_time(f"{row.get('date')} {row.get('time')}"),
+        # "-" as the method: the log does not record it, which says nothing about the request.
+        "method": _w3c_text(row, "csmethod") if "csmethod" in row else "-", "path": target,
+        "status": int(status), "size": _number(row.get("scbytes")) or 0, "referer": _w3c_text(row, "csreferer"),
+        "ua": (_w3c_text(row, "csuseragent") or "-") if "csuseragent" in row else None,
+        "forwarded": _w3c_text(row, "csxforwardedfor") or _w3c_text(row, "xforwardedfor"),
+        "challenge": _is_challenge(row),
+    }
 
 
 def _w3c_text(row: Dict[str, str], name: str) -> str:
     value = row.get(name, "-")
-    return "" if value == "-" else value.replace("+", " ")                  # a space is written as "+"
+    if value == "-":
+        return ""
+    # IIS writes a space as "+", CloudFront as "%20".
+    return unquote(value) if _is_cloudfront(row) else value.replace("+", " ")
+
+
+def _is_cloudfront(row: Dict[str, str]) -> bool:
+    return "xedgelocation" in row or "xedgeresulttype" in row or "xedgerequestid" in row
 
 
 def _is_challenge(row: Dict[str, str]) -> bool:
@@ -283,6 +341,8 @@ def _w3c_target(row: Dict[str, str]) -> Optional[str]:
     stem, query = row.get("csuristem"), row.get("csuriquery", "-")
     if stem is None:
         return row.get("csuri")
+    if _is_cloudfront(row):                     # logged encoded, and "%" as "%25"
+        return (stem if query in ("", "-") else f"{stem}?{query}").replace("%25", "%")
     stem = stem.replace("+", " ").replace("?", "%3F")                       # logged decoded
     return stem if query in ("", "-") else f"{stem}?{query}"
 
@@ -308,7 +368,7 @@ def parse_balancer(text: str) -> Optional[Dict[str, Any]]:
     if not head or not m:
         return None
     client = head["client"]
-    ip = _bare(client) if client.startswith("[") else client.rpartition(":")[0]
+    ip = bare_address(client) if client.startswith("[") else client.rpartition(":")[0]
     if _address(ip) is None:
         return None
     return {"ip": ip, "time": parse_time(head["time"]), "status": int(head["status"]), "size": int(head["size"]),
