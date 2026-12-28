@@ -84,6 +84,14 @@ sentineld agents run . --log access.log                # scan a project and link
 Add `--json` to any command. Exit codes: `0` clean, `1` findings, `2` error or incomplete scan. With `scan --score`,
 `1` means that the request as a whole is suspicious. `response` reads a file and requests nothing.
 
+Look at a part of a log only, with an age, a date or a time. Without an offset such as `+03:00`, a time is read as the log
+writes it, and `--until` with a date includes that day:
+
+```sh
+sentineld logs access.log --since 24h
+sentineld logs access.log --since 2026-12-01 --until 2026-12-03T14:30
+```
+
 Is a hit on your site known to be harmless? Leave it out, if you like for one page or parameter only. A mistake in an
 entry is an error, and the ignored hits are counted:
 

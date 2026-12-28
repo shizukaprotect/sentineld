@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `logs --since` and `--until` look at a part of a log: `24h`, `7d`, `2026-12-01`, `2026-12-01T14:30+03:00`. In Python:
+  `LogAnalyzer(period=...)`.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new

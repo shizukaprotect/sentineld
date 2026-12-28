@@ -2,7 +2,7 @@
 Command-line interface for sentineld.
 
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
-                   [--sigma RULES] [--score] [--ignore ENTRY]
+                   [--sigma RULES] [--score] [--ignore ENTRY] [--since WHEN] [--until WHEN]
     sentineld block ACCESS_LOG [--format list|nftables|nginx|apache] [--allow CIDR]
     sentineld panel [--log ACCESS_LOG] [--port N]
     sentineld scan "GET" "/path?x=..." [--body STR] [--score] [--ignore ENTRY]
@@ -24,7 +24,7 @@ import json
 import os
 import sys
 import time
-from typing import List
+from typing import List, Optional
 
 from .agents.cli import register as register_agents
 from .agents.llm import LLMError
@@ -39,6 +39,7 @@ from .exceptions import IgnoreList, read_entries
 from .host_scan import scan_host
 from .live import LiveAnalyzer, follow
 from .net_sentry import NetSentry
+from .period import Period, read_when
 from .responses import scan_response
 from .panel import Panel, find_log
 
@@ -111,6 +112,23 @@ def _tell_uncounted(watch: CorrelationWatch) -> None:
               file=sys.stderr)
 
 
+def _period(args) -> Optional[Period]:
+    if args.since is None and args.until is None:
+        return None
+    if args.follow:
+        raise ValueError("--since and --until look back, and --follow waits for what is to come")
+    return Period(None if args.since is None else read_when(args.since),
+                  None if args.until is None else read_when(args.until, end=True))
+
+
+def _tell_period(period: Optional[Period], requests: int) -> None:
+    if period is None:
+        return
+    print(f"note: {requests - period.outside} of {requests} request(s) are in the period you asked for", file=sys.stderr)
+    if period.untimed:
+        print(f"warning: {period.untimed} request(s) have no time and were left out", file=sys.stderr)
+
+
 def _log_options(args) -> dict:
     threshold, sensitivity = _score_settings(args)
     rules = _sigma_rules(args.sigma)
@@ -118,7 +136,7 @@ def _log_options(args) -> dict:
             "rules": rules, "ignore": _ignore_list(args, rules),
             "burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
             "login_window_seconds": args.login_window, "login_failures": args.login_failures,
-            "trusted_proxies": args.trusted_proxy or []}
+            "trusted_proxies": args.trusted_proxy or [], "period": _period(args)}
 
 
 def _cmd_follow(args) -> int:
@@ -169,6 +187,7 @@ def _cmd_logs(args) -> int:
     _emit(findings, args.json)
     _tell_ignored(options["ignore"])
     _tell_uncounted(analyzer.correlations)
+    _tell_period(options["period"], analyzer.parsed_lines)
     if not args.json and findings:
         print("\nTop offenders (by attack hits):")
         for ip, hits in analyzer.top_offenders():
@@ -342,6 +361,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="refused logins from one address, or refused addresses, to report (default 20)")
     pl.add_argument("--trusted-proxy", action="append", metavar="CIDR",
                     help="your proxy's address or range; take the client from X-Forwarded-For (repeatable)")
+    pl.add_argument("--since", metavar="WHEN",
+                    help="leave out what is older: 90m, 24h, 7d, 2026-12-01 or 2026-12-01T14:30+03:00 (without an offset, "
+                         "as the log writes its times)")
+    pl.add_argument("--until", metavar="WHEN", help="leave out what is newer; a date includes that whole day")
     pl.add_argument("--sigma", action="append", metavar="RULES",
                     help="also apply Sigma rules for web servers, from a file or folder (repeatable)")
     pl.set_defaults(func=_cmd_logs)
