@@ -136,6 +136,22 @@ made up by the client.
 Refused logins add up over 6 hours: 20 from one address is `password_guessing`; 20 addresses of which hardly any got in
 is `credential_spray`. Change this with `--login-window` and `--login-failures`.
 
+### A list of addresses to block
+
+```sh
+sentineld block access.log                                       # look at it first
+sentineld block access.log --format nftables > block.nft         # or nginx, apache, --json
+sudo nft -c -f block.nft && sudo nft -f block.nft                # yours to run; undo: nft delete table inet sentineld
+```
+
+`block` only prints; it never touches your firewall. An address is listed after 3 attacks within the last 24 hours of the log,
+if at least a tenth of its requests were attacks, or when it guesses passwords. The suggested block starts at an hour and
+doubles with every further attack, up to a week. The nftables list closes ports 80 and 443 only, so SSH stays open.
+
+Private addresses, your proxies, the address you are logged in from over SSH and those you name with `--allow` are left out,
+and so is one that sends most of the traffic, which is probably a proxy or CDN. What is left out is reported. Read the list
+before you use it: one address can stand for a whole school or mobile network.
+
 ### Your own Sigma rules
 
 ```sh

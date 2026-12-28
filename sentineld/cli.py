@@ -3,6 +3,7 @@ Command-line interface for sentineld.
 
     sentineld logs ACCESS_LOG [--min-severity LOW] [--json] [--follow] [--trusted-proxy CIDR]
                    [--sigma RULES] [--score] [--ignore ENTRY]
+    sentineld block ACCESS_LOG [--format list|nftables|nginx|apache] [--allow CIDR]
     sentineld panel [--log ACCESS_LOG] [--port N]
     sentineld scan "GET" "/path?x=..." [--body STR] [--score] [--ignore ENTRY]
     sentineld response FILE
@@ -31,6 +32,7 @@ from .agents.reporting import printable
 from .sigma import load_rules
 from .scoring import DEFAULT_SENSITIVITY, DEFAULT_THRESHOLD, SENSITIVITIES, score_findings
 from .signatures import Severity, scan_request
+from .blocklist import FORMATS, Blocklist, render
 from .log_analyzer import LogAnalyzer
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList, read_entries
@@ -176,6 +178,41 @@ def _cmd_logs(args) -> int:
     return 1 if findings else 0
 
 
+def _ports(text: str) -> List[int]:
+    ports = [int(p) if p.strip().isdecimal() else 0 for p in text.split(",")]
+    if not all(0 < p < 65536 for p in ports):
+        raise argparse.ArgumentTypeError(f"not a list of ports: {text!r}")
+    return ports
+
+
+def _cmd_block(args) -> int:
+    """Prints addresses to block. Changes nothing by itself."""
+    allow = list(args.allow or [])
+    session = os.environ.get("SSH_CONNECTION", "").split()
+    if session:                                 # whoever runs this over SSH must not lock themselves out
+        allow.append(session[0].split("%")[0])
+    blocklist = Blocklist(args.strikes, args.share, args.within, args.longest, allow, args.trusted_proxy or [])
+    if args.access_log == "-":
+        blocklist.feed(_stdin())
+    else:
+        with open(args.access_log, encoding="utf-8", errors="replace") as log:
+            blocklist.feed(log)
+    entries = blocklist.entries()
+    for held in blocklist.held():
+        print(f"note: {held.address} left out: {held.reason}", file=sys.stderr)
+    if blocklist.unreadable:
+        print(f"warning: {blocklist.unreadable} request(s) name no address and were left out", file=sys.stderr)
+    if blocklist.analyzer.unparsed_lines:
+        print(f"warning: {blocklist.analyzer.unparsed_lines} line(s) in an unknown format were not analysed", file=sys.stderr)
+        if not blocklist.analyzer.parsed_lines:
+            return 2
+    if args.json:
+        print(json.dumps([{**e._asdict(), "address": str(e.address)} for e in entries], indent=2))
+    else:
+        print(render(entries, args.format, args.ports), end="")
+    return 1 if entries else 0
+
+
 def _cmd_panel(args) -> int:
     with Panel(args.log or find_log(), args.port, args.trusted_proxy or []) as panel:
         print(f"Open this link on this machine. Only you can see the page:\n\n  {panel.url}\n\nCtrl-C to stop.",
@@ -308,6 +345,20 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--sigma", action="append", metavar="RULES",
                     help="also apply Sigma rules for web servers, from a file or folder (repeatable)")
     pl.set_defaults(func=_cmd_logs)
+
+    pb = sub.add_parser("block", help="list addresses to block, worked out from an access log (applies nothing)")
+    pb.add_argument("access_log", help="path to access log, or - for stdin")
+    pb.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON")
+    pb.add_argument("--format", choices=FORMATS, default="list", help="what to print (default list)")
+    pb.add_argument("--strikes", type=int, default=3, metavar="N", help="attacks that list an address (default 3)")
+    pb.add_argument("--share", type=float, default=0.1, metavar="F",
+                    help="least part of its requests that must be attacks, 0 to 1 (default 0.1)")
+    pb.add_argument("--within", type=int, default=24, metavar="HOURS", help="look at the last hours of the log (default 24)")
+    pb.add_argument("--longest", type=int, default=168, metavar="HOURS", help="longest suggested block (default 168, a week)")
+    pb.add_argument("--ports", type=_ports, default=[80, 443], metavar="LIST", help="ports to close with nftables (default 80,443)")
+    pb.add_argument("--allow", action="append", metavar="CIDR", help="never list this address or range (repeatable)")
+    pb.add_argument("--trusted-proxy", action="append", metavar="CIDR", help="as for logs")
+    pb.set_defaults(func=_cmd_block)
 
     pw = sub.add_parser("panel", help="see your own traffic on a page that only this machine can open")
     pw.add_argument("--log", metavar="ACCESS_LOG", help="path to access log (default: look in the usual places)")
