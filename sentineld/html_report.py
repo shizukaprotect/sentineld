@@ -234,14 +234,14 @@ class Report:
     # -- writing ----------------------------------------------------------- #
 
     def html(self, language: str = "en", ignored: Optional[Mapping[str, int]] = None, unparsed: int = 0,
-             now: Optional[datetime] = None) -> str:
+             now: Optional[datetime] = None, partial: int = 0) -> str:
         """The report. *ignored* are entries of an :class:`~sentineld.IgnoreList` and their hits,
-        *unparsed* the lines that could not be read."""
+        *unparsed* the lines that could not be read, *partial* the files that were not read to their end."""
         if language not in LANGUAGES:
             raise ValueError(f"no report in {language!r}, only in {' and '.join(LANGUAGES)}")
         while self._steps and max(self._steps) - min(self._steps) >= _BARS:
             self._widen()
-        return _Writer(self, language).whole(ignored or {}, unparsed, now or datetime.now(timezone.utc))
+        return _Writer(self, language).whole(ignored or {}, unparsed, partial, now or datetime.now(timezone.utc))
 
     @property
     def addresses(self) -> int:
@@ -271,11 +271,11 @@ class _Writer:
         self.r, self.language, self.t = report, language, TEXT[language]
         self._sections = 0
 
-    def whole(self, ignored: Mapping[str, int], unparsed: int, now: datetime) -> str:
+    def whole(self, ignored: Mapping[str, int], unparsed: int, partial: int, now: datetime) -> str:
         from . import __version__
         style = base64.b64encode(hashlib.sha256(CSS.encode()).digest()).decode()
         sections = [self._first(), self._timeline(), self._kinds(), self._addresses(), self._pages(), self._logins(), self._signs(),
-                    self._ignored(ignored), self._limits(unparsed)]
+                    self._ignored(ignored), self._limits(unparsed, partial)]
         return f"""{_START}"{self.language}">
 <meta charset="utf-8">
 <meta name="generator" content="sentineld {__version__}">
@@ -488,8 +488,9 @@ class _Writer:
         return (f'<section>{self._head("ignored_head")}<p>{self.t["ignored"]}</p>\n'
                 + self._table([self.t["entry"], self.t["hits"]], rows) + "</section>\n")
 
-    def _limits(self, unparsed: int) -> str:
+    def _limits(self, unparsed: int, partial: int) -> str:
         t = self.t
-        items = [t[key].format(self._count(n)) for key, n in (("unparsed", unparsed), ("untimed", self.r.untimed), ("weak", self.r.weak)) if n]
+        counts = (("partial", partial), ("unparsed", unparsed), ("untimed", self.r.untimed), ("weak", self.r.weak))
+        items = [t[key].format(self._count(n)) for key, n in counts if n]
         items += [t["limit_log"], t["limit_status"], t["limit_miss"], t["limit_login"], t["private"]]
         return f'<section>{self._head("limits_head")}<ul class="limits">\n' + "".join(f"<li>{i}</li>\n" for i in items) + "</ul></section>\n"

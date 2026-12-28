@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The HTML report says when a log could not be read to its end, and explains XPath injection and the findings of `--ml`.
 - `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
 - Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
 - `CONTRIBUTING.md` and forms for false alarms, missed attacks and bugs.

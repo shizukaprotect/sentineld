@@ -201,18 +201,18 @@ def _cmd_follow(args) -> int:
     return 1 if alerted else 0
 
 
-def _read_logs(args, target, analyzer: LogAnalyzer) -> bool:
-    """Feed the logs to *target*, which is the analyzer or a block list. False if some of it could not be read."""
+def _read_logs(args, target, analyzer: LogAnalyzer) -> int:
+    """Feed the logs to *target*, which is the analyzer or a block list. How many files could not be read to their end."""
     if args.access_log == "-" and not args.more_logs:
         target.feed(_stdin()) if isinstance(target, Blocklist) else target.feed_lines(_stdin())
-        return True
+        return 0
     if "-" in (args.access_log, *args.more_logs):
         raise ValueError("- stands for one log from stdin, and cannot be read together with files")
     logs = LogFiles([args.access_log, *args.more_logs])
     target.feed_events(logs.events(analyzer.parser))
     for problem in logs.problems:
         print(printable(f"warning: {problem}"), file=sys.stderr)
-    return not logs.problems
+    return len(logs.problems)
 
 
 def _cmd_logs(args) -> int:
@@ -225,13 +225,13 @@ def _cmd_logs(args) -> int:
     report = _new_report(args)
     options["observer"] = report.see if report else None
     analyzer = LogAnalyzer(**options)
-    complete = _read_logs(args, analyzer, analyzer)
+    partial = _read_logs(args, analyzer, analyzer)
     if analyzer.unparsed_lines:
         print(f"warning: {analyzer.unparsed_lines} line(s) in an unknown format were not analysed",
               file=sys.stderr)
     findings = [f for f in analyzer.summary() if f.severity >= args.min_severity]
     _emit(findings, args.json)
-    _write_report(args, report, analyzer, findings)
+    _write_report(args, report, analyzer, findings, partial)
     _tell_ignored(options["ignore"])
     _tell_uncounted(analyzer.correlations)
     _tell_period(options["period"], analyzer.parsed_lines)
@@ -241,7 +241,7 @@ def _cmd_logs(args) -> int:
             print(printable(f"  {ip:<40} {hits}"))
     if analyzer.unparsed_lines and not analyzer.parsed_lines:
         return 2                # nothing was analysed, so this is not a clean log
-    if not complete:
+    if partial:
         return 2
     return 1 if findings else 0
 
@@ -258,11 +258,11 @@ def _new_report(args) -> Optional[Report]:
     return Report(max(args.min_severity, Severity.MEDIUM))
 
 
-def _write_report(args, report: Optional[Report], analyzer: LogAnalyzer, findings: List[Finding]) -> None:
-    if report is None or analyzer.unparsed_lines and not analyzer.parsed_lines:
+def _write_report(args, report: Optional[Report], analyzer: LogAnalyzer, findings: List[Finding], partial: int) -> None:
+    if report is None or (analyzer.unparsed_lines or partial) and not analyzer.parsed_lines:
         return                  # a report about nothing would look like a clean one
     report.add_totals(findings)
-    write_output(args.html, report.html(args.lang, analyzer.ignored, analyzer.unparsed_lines))
+    write_output(args.html, report.html(args.lang, analyzer.ignored, analyzer.unparsed_lines, partial=partial))
     print(printable(f"note: report written to {args.html}"), file=sys.stderr)
 
 
@@ -280,7 +280,7 @@ def _cmd_block(args) -> int:
     if session:                                 # whoever runs this over SSH must not lock themselves out
         allow.append(session[0].split("%")[0])
     blocklist = Blocklist(args.strikes, args.share, args.within, args.longest, allow, args.trusted_proxy or [])
-    complete = _read_logs(args, blocklist, blocklist.analyzer)
+    partial = _read_logs(args, blocklist, blocklist.analyzer)
     entries = blocklist.entries()
     for held in blocklist.held():
         print(f"note: {held.address} left out: {held.reason}", file=sys.stderr)
@@ -294,7 +294,7 @@ def _cmd_block(args) -> int:
         print(json.dumps([{**e._asdict(), "address": str(e.address)} for e in entries], indent=2))
     else:
         print(render(entries, args.format, args.ports), end="")
-    if not complete:
+    if partial:
         return 2
     return 1 if entries else 0
 

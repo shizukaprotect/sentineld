@@ -1,5 +1,6 @@
 """The HTML report: right numbers, plain words, and nothing a stranger wrote may become markup."""
 import base64
+import gzip
 import hashlib
 import os
 import re
@@ -218,3 +219,22 @@ def test_a_link_is_not_followed(log, tmp_path):
     os.symlink(tmp_path / "target", tmp_path / "report.html")
     assert main(["logs", str(log), "--html", str(tmp_path / "report.html")]) == 2
     assert (tmp_path / "target").read_text() == ""
+
+
+def test_every_class_of_attack_is_explained():
+    from sentineld.ml import CATEGORY
+    from sentineld.signatures import _CLASSES
+    assert {name for name, _ in _CLASSES} | {CATEGORY} <= set(CLASSES)
+
+
+def test_a_damaged_log_is_named(tmp_path):
+    line = '192.0.2.1 - - [21/Dec/2026:10:00:00 +0300] "GET /{} HTTP/1.1" 200 5 "-" "Moz X"\n'
+    whole = gzip.compress("".join(line.format(os.urandom(20).hex()) for _ in range(4000)).encode())
+    damaged, page = tmp_path / "access.log.1.gz", tmp_path / "report.html"
+    damaged.write_bytes(whole[:len(whole) // 2])
+    assert main(["logs", str(damaged), "--html", str(page)]) == 2
+    assert TEXT["en"]["partial"].format(1) in page.read_text(encoding="utf-8")
+    page.unlink()
+    damaged.write_bytes(whole[:15])                 # nothing was read: no report that looks clean
+    assert main(["logs", str(damaged), "--html", str(page)]) == 2
+    assert not page.exists()

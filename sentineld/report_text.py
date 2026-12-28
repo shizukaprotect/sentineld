@@ -31,6 +31,12 @@ CLASSES: Dict[str, Dict[str, Tuple[str, str, str]]] = {
         "tr": ("LDAP enjeksiyonu", "Giriş yapmak ya da kişileri listelemek için kullanıcı dizinindeki aramayı değiştirmeye çalışır.",
                "Kullanıcıdan geleni LDAP filtresine koymadan önce kaçış karakterleriyle etkisizleştir."),
     },
+    "xpath": {
+        "en": ("XPath injection", "Tries to change a search in an XML document, to log in or to read more than intended.",
+               "Hand values to the XPath library as variables instead of writing them into the expression."),
+        "tr": ("XPath enjeksiyonu", "Giriş yapmak ya da fazlasını okumak için XML belgesindeki aramayı değiştirmeye çalışır.",
+               "Değerleri ifadenin içine yazma, XPath kitaplığına değişken olarak ver."),
+    },
     "xss": {
         "en": ("Cross-site scripting (XSS)", "Tries to place a script in a page, so that it runs in the browsers of your visitors.",
                "Escape everything a visitor sent before it is shown, and add a Content-Security-Policy."),
@@ -107,6 +113,12 @@ CLASSES: Dict[str, Dict[str, Tuple[str, str, str]]] = {
         "tr": ("Gizlenmiş girdi", "İçeriğini, saldırıların filtreleri aşmak için yaptığı gibi alışılmadık kodlamalarla saklar.",
                "İsteklerin kendisine bak. Buradaki başka bir türle birlikte görülüyorsa niyet açıktır."),
     },
+    "model": {
+        "en": ("Resembles an attack", "No rule matched, but the trained model finds the value similar to attacks. It is wrong more often than a rule.",
+               "Look at the requests themselves before you act on them."),
+        "tr": ("Saldırıya benzeyen değer", "Hiçbir kurala uymadı, ama eğitilmiş model değeri saldırılara benzetti. Kurallardan daha sık yanılır.",
+               "Bir şey yapmadan önce isteklerin kendisine bak."),
+    },
     "sigma": {
         "en": ("Your own rules", "Matched a Sigma rule that you supplied.", "See the description of the rule."),
         "tr": ("Kendi kuralların", "Senin verdiğin bir Sigma kuralıyla eşleşti.", "Kuralın açıklamasına bak."),
@@ -171,6 +183,7 @@ TEXT: Dict[str, Dict[str, str]] = {
         "limit_miss": "It misses attacks and raises false alarms. A clean report is no proof of safety.",
         "limit_login": "Refused logins are known by the status 401 or 403. A site that answers a wrong password with 200 hides them.",
         "weak": "Requests with weak signs only, which are not counted as attempts here: {}.",
+        "partial": "Log files that could not be read to their end, so part of the traffic is missing here: {}.",
         "unparsed": "Lines in an unknown format, which were not checked: {}.",
         "untimed": "Requests without a readable time, which are missing from the timeline: {}.",
         "private": "This report holds addresses of visitors and what they sent. In many countries that is personal data: pass it on only to "
@@ -221,6 +234,7 @@ TEXT: Dict[str, Dict[str, str]] = {
         "limit_miss": "Saldırı kaçırır ve yanlış alarm verir. Temiz bir rapor güvenlik kanıtı değildir.",
         "limit_login": "Reddedilen girişler 401 veya 403 durum kodundan anlaşılır. Yanlış parolaya 200 dönen bir sitede görünmezler.",
         "weak": "Yalnızca zayıf işaret taşıyan ve burada deneme sayılmayan istekler: {}.",
+        "partial": "Sonuna kadar okunamayan log dosyaları, yani trafiğin bir kısmı burada yok: {}.",
         "unparsed": "Biçimi tanınmadığı için incelenmeyen satırlar: {}.",
         "untimed": "Saati okunamadığı için zaman çizelgesinde olmayan istekler: {}.",
         "private": "Bu raporda ziyaretçilerin adresleri ve gönderdikleri yer alır. Bunlar birçok ülkede kişisel veridir: yalnızca görmesi "
