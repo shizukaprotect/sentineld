@@ -28,6 +28,10 @@
 - More paths and files: `..` and `/` behind `%%32%%66`, `0x2e`, control characters or longer UTF-8, encoded dots in a request path,
   full paths of settings, log and source files on Linux, macOS and Windows, network shares, shell histories, and `jar:`, `classpath:`
   and more `file:` addresses. New techniques: `server_file`, `windows_file` and `encoded_dot_segment`, all MEDIUM.
+- More disguises: names put together from pieces (`'al'+'ert'`), names left behind by a filter (`scrscriptipt`), entities encoded twice,
+  SVG animations, and serialised PHP, .NET and Python objects in Base64 (`dotnet_object`, `python_object`).
+- More paths: `/etc/./passwd`, folders of Windows servers, one `../` that leads to a settings file, and copies such as `index.php.bak`.
+- Other request headers are also checked for markup that runs scripts and for paths that leave a directory.
 - Remote file inclusion: a parameter such as `template` or `file` that names a script on another server is MEDIUM. `?url=`, `?next=`
   and `?page=` with an ordinary address are left alone.
 - More SQL injection: stacked statements that run a procedure, copy files or change settings, slow queries without a delay function,

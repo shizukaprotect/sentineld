@@ -186,6 +186,8 @@ def _decode_and_fold(raw: str) -> str:
     if "&" in cur:
         # int() refuses thousands of digits; no character needs more than seven.
         cur = html.unescape(_LONG_ENTITY.sub("\ufffd", cur))
+        if "&#" in cur or "&lt;" in cur:        # encoded twice
+            cur = html.unescape(_LONG_ENTITY.sub("\ufffd", cur))
     if "\\" in cur:
         cur = _BACKSLASH_ESCAPE.sub(lambda m: chr(int(m[1] or m[2], 16)), cur)
     if not cur.isascii():
@@ -408,6 +410,21 @@ class _Containing:
             if t in text:
                 return self.pattern.search(text)
         return None
+
+
+class _JoinedText:
+    """Find a name that only appears once the pieces of a text are put together: 'al' + 'ert'."""
+
+    _SEAM = re.compile(r"(?<=[\w:.])(['\"`])[ +]{1,3}(?:(?:''|\"\"|``)[ +]{1,3}){0,8}\1(?=[\w:.])")
+
+    def __init__(self, pattern: str):
+        self.pattern = re.compile(pattern)
+
+    def search(self, text: str):
+        if not self._SEAM.search(text):
+            return None
+        known = {m.group() for m in self.pattern.finditer(text)}
+        return next((m for m in self.pattern.finditer(self._SEAM.sub("", text)) if m.group() not in known), None)
 
 
 class _FilledCommand(_SplitCommand):
@@ -661,6 +678,10 @@ _XSS = [
     ("script_tag",
      re.compile(r"<\s?script\b[^<>]{1,120}>\s?(?:alert|confirm|prompt|eval)\s?[(`]|<\s?script\b[^<>]{0,120}>[^<]{0,80}?\b(?:onerror|throw)\b|<\s?scr(?:\u0131|i\u0307)pt[\s>/]"),
      Severity.HIGH, "Inline <script> tag."),
+    # Names that a filter leaves behind when it removes "script" or a tag once: scrscriptipt.
+    ("script_tag",
+     _Containing("scr|java|<", r"<\s?/?\s?scr(?:script|<[^<>]{0,12}>)ipt\b|\bjava(?:scr(?:script|<[^<>]{0,12}>)ipt|<[^<>]{0,12}>script)\s?:|<\s?script\b[^<>]{0,120}>[^<a-z]{0,80}(?:(?:alert|confirm|prompt|eval)\s?[(.=`\[]|document\.(?:cookie|write|location)\b)"),
+     Severity.HIGH, "Inline <script> tag."),
     ("script_tag", re.compile(r"<\s*script[\s>]"), Severity.LOW,
      "Mention of a <script> tag."),
     ("event_handler",
@@ -734,6 +755,22 @@ _XSS = [
                 r"|<\s?(?:bgsound|i?layer|applet)\s[^<>]{0,80}(?:src|code|archive)\s?=|<\s?link\b[^<>]{0,120}\bhref\s?=\s?['\"]?(?:https?:)?//"
                 r"|<[^<>]{1,200}\sformaction\s?=|\bimport\s?\(?\s?['\"`](?:https?:)?//|\$\.getscript\s?\(|\[(?:color|size|font|img|url)\b[^\]]{0,80}\b(?:expression\s?\(|javascript:)"),
      Severity.MEDIUM, "Markup or script that loads something from another site."),
+    ("svg_vector",
+     _Containing("attributename", r"<\s?(?:\w{1,8}:)?(?:animate\w{0,10}|set)\b[^<>]{0,200}\battributename\s?=\s?[\"']?\s?(?:on[a-z]{3,40}|(?:xlink:)?href)\b"), Severity.HIGH,
+     "SVG animation that sets an event handler or an address."),
+    ("indirect_call", _JoinedText(r"javascript:|\b(?:alert|eval|constructor|fromcharcode|document|location|settimeout|setinterval|innerhtml)\b"), Severity.HIGH,
+     "Function reached by an indirect spelling to dodge a filter."),
+    ("indirect_call", _Containing("![]", r"!\[\][\[\]()!+ ]{15}"), Severity.HIGH, "Function reached by an indirect spelling to dodge a filter."),
+    ("dom_proof", _Containing("alert|confirm|prompt", r"\b(?:alert|confirm|prompt)\s?[(`]\s?/\s?[\w ]{1,30}\s?/\s?(?:\.source\s?)?[)`]"), Severity.MEDIUM,
+     "Call that proves a script injection."),
+    ("js_breakout",
+     _Containing("document|location", r"^[^'\"]{0,300}['\"][\s)\]};]{0,8}[-+*/,;|&^%?:]{1,4}\s?(?:(?:window|self|top)\.)?(?:document\.(?:write(?:ln)?\s?[(`]|\w{1,20}\s?=(?!=))|location(?:\.\w{1,10})?\s?=(?!=))"),
+     Severity.HIGH, "Value closes a script string and changes the page."),
+    ("html_injection",
+     _Containing("expression|import|ev:|mhtml:", r"\bexpression\s?\(\s?(?:alert|confirm|prompt|eval|document|window|javascript)\b|<\s?link\b[^<>]{0,80}\brel\s?=\s?[\"']?import\b"
+                 r"|\bev:(?:event|handler)\s?=|<[^<>]{1,80}\ssrc\s?=\s?[\"']?mhtml:"),
+     Severity.MEDIUM, "Markup that runs or loads a script in an old or unusual way."),
+    ("event_handler", _Containing("on", r"<[a-z][^<>]{0,100}\son(?:load|error|click|focus|mouseover)[^a-z<>\"'=]{2,60}="), Severity.HIGH, "HTML event-handler attribute carrying script."),
 ]
 
 _CMD_PATH = r"(?:/(?:usr/)?(?:local/)?s?bin/)"
@@ -967,6 +1004,19 @@ _CMDI = [
     ("argument_injection",
      re.compile(r"(?:^|=)--?(?:output(?:-document)?|post-file|body-file|upload-file|use-askpass|init-script|eval-command)(?:=|\s)\s?@?" + _FOLDER + r"\w"),
      Severity.MEDIUM, "Program option that reads or writes a file of the server."),
+    ("command_substitution",
+     _Containing("$(|shell|`", r"[&;|'\"=]\s?\$\(\s?(?:id|whoami|uname)\s?[;|&)]|\$\{?shell\}?\s-\w{0,3}c\b|(?:^|=)[\w.:-]{1,60}`\s?(?:sleep\s\d{1,4}|ping\s-\w\s[^`]{1,60})\s?`"),
+     Severity.HIGH, "Command substitution $(...) / backticks."),
+    ("command_parameter",
+     _Containing("entrypoint", r"\"entrypoint\"\s?:\s?\"(?:id|whoami|ifconfig|uname|pwd|ps|ls|(?:cat|curl|wget|nc|ping|python\d?|perl|sh|bash)\s[^\"]{1,200})\""),
+     Severity.MEDIUM, "Parameter for a command that holds one."),
+    # The value is one word up to the separator, and nothing follows the command.
+    ("chained_command",
+     _Containing("sleep|timeout|ls|pwd|uname|ifconfig|netstat|reboot|poweroff|halt|expr|tftp", _WORD_BEFORE + r"(?:[;|]\s?(?:ls|pwd|uname|ifconfig|netstat)\s?[;|]" + _END + r"|(?:;|\|{1,2}|&{1,2})(?:(?:sleep|timeout)\s\d{1,4}\s?[;&|]?" + _END
+                 + r"|(?:reboot|poweroff|halt)" + _END + r"|expr\s\d{1,9}\s\\?[*+-]\s\d|tftp\s\S))"),
+     Severity.HIGH, "Short command after an address, or set off so that nothing else fits."),
+    ("command_value", _Containing("bin/", r"^" + _CMD_PATH + r"(?:id|ls|cat|sh|bash|zsh|ps|uname|whoami|nc|ncat|wget|curl|perl|python\d?|sleep|ping|env|netstat|ifconfig)\s?$"), Severity.MEDIUM,
+     "Value that is a shell command itself."),
 ]
 
 # Source code of the application's own language, given where a value was expected.
@@ -998,6 +1048,10 @@ _CODE = [
                 r"|\bsystem\.diagnostics\.process\b|<cf(?:execute|script|file|query|http|output)\b"
                 r"|^=(?:hyperlink|importxml|importdata|importhtml|importfeed|webservice)\s?\(\s?['\"]"),
      Severity.MEDIUM, "Program code given as a value."),
+    # Conditions of small template languages that hand the text on to PHP: {if:1)echo ...;if(1}
+    ("code_injection",
+     _Containing("{if", r"\{if[:-][^{}]{0,60}?\b(?:echo|print|eval|assert|system|exec|passthru|phpinfo|file_put_contents|die)\b\s?[^{}\s]"),
+     Severity.HIGH, "Program code that the application would have to run."),
 ]
 
 _SEP = r"(?:[/\\]|0x2f|0x5c){1,4}"
@@ -1028,6 +1082,10 @@ _TRAVERSAL = [
      re.compile(r"\bfilename\s?=\s?\"[^\"]{0,200}\.\.[/\\]"),
      Severity.MEDIUM,
      "Name of an upload that climbs out of a directory."),
+    # ../var/log/x is no link inside a site, whatever follows.
+    ("dot_dot_slash",
+     _Containing("..|0x2e", r"^" + _UP + r"{1,2}(?:etc|var|usr|opt|proc|root|srv|windows|winnt|inetpub|xampp)" + _SEP + r"[\w.@+-]{1,60}(?:" + _SEP + r"[\w.@+-]{1,60}){0,10}(?:\x00|" + _END + r")"),
+     Severity.MEDIUM, "Path that climbs up to a directory of the system."),
     # '../../lib/x' is an ordinary relative import or link.
     ("dot_dot_slash", re.compile(_UP + r"{2}"), Severity.LOW,
      "Relative path climbing two directories."),
@@ -1122,6 +1180,28 @@ _TRAVERSAL = [
                 r"|(?:^|=)(?:web|meta)-inf/\w[\w./-]{0,120}\.\w{2,10}" + _END
                 + r"|" + _PARAMETER + r"[^&\s\"=]{0,120}[/\\](?:tomcat-users\.xml|httpd\.conf|php\.ini|my\.cnf|database\.yml|applicationhost\.config|id_(?:rsa|dsa|ecdsa|ed25519))(?:$|[&\"\s])"),
      Severity.MEDIUM, "Parameter or path that names a history, key or settings file."),
+    ("sensitive_file", _Containing("etc", r"[/\\]etc[/\\]{1,4}(?:\.[/\\]{1,4}){1,8}(?:passwd|shadow|hosts|issue|group)\b|(?:^|=)(?:\.[/\\]{1,4}){0,3}etc/(?:passwd|shadow)" + _END),
+     Severity.HIGH, "Attempt to read a sensitive system file."),
+    ("server_file",
+     _Containing(".ini|.conf|.cnf|log|wtmp", r"(?:^/{1,3}(?:etc|usr|var|opt|srv|bin|home|private|volumes|system|web|www|conf|logs|php\d?|apache\d?|xampp|lampp)|=/{1,3}[\w.@+-]{1,60})/{1,3}(?:[\w.@+-]{1,60}/{1,3}){0,8}(?:php\.ini|(?:httpd|apache2?|nginx|postgresql|pg_hba|proftpd|vsftpd|php-fpm|smb|sshd_config|lighttpd|cpanel)\.conf|my\.cnf"
+                 r"|(?:access|error)[._]logs?|lastlog|wtmp|xferlog)" + _END),
+     Severity.MEDIUM, "Full path of a settings, log or source file on the server."),
+    ("windows_file",
+     _Containing(":", r"(?:^|=)(?:file:/{1,3})?[a-z]:[/\\]{1,4}(?:winnt|inetpub|xampp|wamp\w{0,4}|appserv|php\d?|sysprep|minint|\$recycle\.bin|system volume information"
+                 r"|windows[/\\]{1,4}(?:system32|syswow64|repair|debug|panther|temp|serviceprofiles))(?:[/\\]{1,4}[^&\"=<>|*?]{0,250})?" + _END),
+     Severity.MEDIUM, "Full path of a system, settings or log file on Windows, or a network share."),
+    ("stream_wrapper", _Containing("convert.", r"(?:^|[=|/])convert\.(?:iconv\.[\w./-]{2,40}\.\w|base64-(?:en|de)code|quoted-printable-(?:en|de)code)"), Severity.MEDIUM,
+     "Filter of PHP that changes a file while it is read."),
+    # One step inside a path is enough where it leads to a file of settings or data.
+    ("path_climb",
+     _Containing("/../", r"^/[^?\s]{0,300}/\.\./[^?\s]{0,200}\.(?:xml|json|conf|cfg|ini|env|ya?ml|sql|sqlite|db|log|properties|bak|key|pem|config)(?:$|[?#])"), Severity.MEDIUM,
+     "Path that still climbs out of a directory when it arrives."),
+    # Copies that editors and administrators leave behind show the source.
+    ("private_file",
+     _Containing(".php|.jsp|.asp|.inc|.config|.py|.rb|backup|dump|database|htdocs|wwwroot|public_html",
+                 r"^/(?:[\w.-]{1,40}/){0,6}[\w.-]{1,60}\.(?:php\d?|jspx?|aspx?|inc|config|py|rb)(?:~|\.(?:bak|old|orig|save|sw[op]|tmp|copy|dist|zip|gz))(?:$|\?)"
+                 r"|^/(?:[\w-]{1,30}/)?(?:backup|dump|database|htdocs|wwwroot|public_html)s?\.(?:zip|rar|7z|tar|tgz|tar\.gz|gz|bak)(?:$|\?)"),
+     Severity.MEDIUM, "Request for a copy that shows source code or data."),
 ]
 
 # Expression delimiters of the common template engines.
@@ -1298,6 +1378,10 @@ _DESER = [
                                 "ProcessBuilder", "ScriptEngineManager", "TemplatesImpl", "JdbcRowSetImpl", "java.lang.Runtime", "getRuntime"),
      Severity.MEDIUM, "Base64 text that contains the name of a Java class used in attacks."),
     ("node_function", re.compile(r"_\$\$nd_func\$\$_"), Severity.HIGH, "Serialised JavaScript function (node-serialize)."),
+    # The same in Base64: O:8:"... , the header of .NET's BinaryFormatter, and a Python pickle with its length.
+    ("php_object", _Containing("tzo", r"(?:^|[=:\"'\s])tzo[w-z0-5](?:[mno][dtjz]oi|oi[i-l])[\w+/=]{8}"), Severity.HIGH, "Serialised PHP object."),
+    ("dotnet_object", _Containing("aaeaaad/////|aaqaaap////|abaaaa////", r"aaeaaad/////|aaqaaap////8|abaaaa////"), Severity.HIGH, "Serialised .NET object (BinaryFormatter)."),
+    ("python_object", _Containing("gasv", r"(?:^|[=:\"'\s])gasv[\w+/]{1,3}aaaaaaa[\w+/=]{8}"), Severity.HIGH, "Serialised Python object (pickle)."),
 ]
 
 _PROTO = [
@@ -1372,7 +1456,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "filter_injection": [("= | & !", ")( )~( (| (& (~| (~&"), ("=", ")& )| )~& )~|"), (")!(", "=")],
     "expression_injection": [("count name string substring contains starts-with doc unparsed-text position last | string-length", "( /"),
                              (":: /*[",)],
-    "script_tag": [("<", "script"), ("<", "script scr\u0131pt scri\u0307pt"), ("<", "script"), (":script adw-",)],
+    "script_tag": [("<", "script"), ("<", "script scr\u0131pt scri\u0307pt"), (), ("<", "script"), (":script adw-",)],
     "event_handler": [("=", "on")],
     "js_uri": [(":", "= url( data", "pt: pt~: p~t: p~t~: data"), (":", "pt: pt~: p~t: p~t~:")],
     "svg_vector": [("<", "=", "svg")],
@@ -1406,7 +1490,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "server_side_include": [("<!--", "#")],
     "escaped_newline": [("\\n \\r",)],
     "reverse_shell_hint": [("/dev/tcp/ -i -e mkfifo", "/dev/tcp/ bash nc mkfifo")],
-    "dot_dot_slash": [(".. 0x2e", "/ \\ 0x 2f"), (".. 0x2e", "= :", "/ \\ 0x"), ("filename", "../ ..\\"), (".. 0x2e", "/ \\ 0x")],
+    "dot_dot_slash": [(".. 0x2e", "/ \\ 0x 2f"), (".. 0x2e", "= :", "/ \\ 0x"), ("filename", "../ ..\\"), (), (".. 0x2e", "/ \\ 0x")],
     "sensitive_file": [
         ("etc/ etc\\ .ini /proc/ windows/ windows\\ winnt/ winnt\\ .ssh/ .aws/ web-inf/",),
         (".git/ .svn/ .env .htaccess .htpasswd .bash_history /etc/ /proc/ /root/ /var/ /usr/local/ run/secrets/ /dev/",),
@@ -1679,6 +1763,24 @@ def _scan_body(body: str, ml: bool = False) -> List[Finding]:
     return _with_fields(body, _body_values(body), "body", ml)
 
 
+def _scan_headers(headers: dict) -> List[Finding]:
+    out: List[Finding] = []
+    full = {"user-agent", "referer", "cookie", "x-forwarded-for"}
+    for key, val in headers.items():
+        if not val:
+            continue
+        key, val = _text(key), _text(val)       # ASGI servers pass bytes
+        if key.lower() in full:
+            out += scan_payload(val, where=key)
+        elif _FILENAME_HEADER.fullmatch(key):
+            out += scan_payload(f'filename="{val}"', where=key)
+        else:
+            out += _scan_classes(val, key, "jndi")
+            if "<" in val or ".." in val or "%" in val:     # few ordinary headers have these
+                out += [f for c in ("xss", "traversal") for f in _scan_classes(val, key, c) if f.severity >= Severity.HIGH]
+    return out
+
+
 def scan_request(
     method: str,
     path: str,
@@ -1691,7 +1793,7 @@ def scan_request(
     Convenience wrapper that scans a whole request: the path+query string, the
     body, and a few headers attackers abuse (User-Agent, Referer, Cookie,
     X-Forwarded-For). X-Filename is treated as the name of an upload. Every other
-    header is checked for JNDI lookups only, since those fire from any logged header. Returns findings, highest severity first.
+    header is checked for JNDI lookups, since those fire from any logged header, and for script tags and paths that leave a directory. Returns findings, highest severity first.
 
     *ignore* leaves out known harmless hits, see :mod:`sentineld.exceptions`. *ml* also asks the
     trained model about each query, form and JSON value, see :mod:`sentineld.ml`.
@@ -1705,19 +1807,7 @@ def scan_request(
             from .exceptions import body_without
             found = ignore.keep(found, target, lambda names: _scan_body(body_without(text, names), ml))
         findings += found
-    in_headers: List[Finding] = []
-    if headers:
-        full = {"user-agent", "referer", "cookie", "x-forwarded-for"}
-        for key, val in headers.items():
-            if not val:
-                continue
-            key, val = _text(key), _text(val)       # ASGI servers pass bytes
-            if key.lower() in full:
-                in_headers += scan_payload(val, where=key)
-            elif _FILENAME_HEADER.fullmatch(key):
-                in_headers += scan_payload(f'filename="{val}"', where=key)
-            else:
-                in_headers += _scan_classes(val, key, "jndi")
+    in_headers = _scan_headers(headers or {})
     findings += ignore.keep(in_headers, target) if ignore else in_headers
     findings.sort(key=lambda f: f.severity, reverse=True)
     return findings
