@@ -120,8 +120,13 @@ journalctl -fu nginx -o cat | sentineld logs - --follow
 sınırlı kalır: en son görülen 20.000 adres hatırlanır, 30 dakika sessiz kalan adres baştan başlar, aynı adresten aynı
 teknik en çok 5 dakikada bir tekrarlanır. Python'da `sentineld.live` içindeki `LiveAnalyzer` ve `follow` kullanılır.
 
-Common, Combined ve JSON satırları okunur; JSON için Nginx (`escape=json`), Caddy, Traefik ve Cloudflare Logpush
-biçimleri tanınır.
+Şu biçimler kendiliğinden tanınır:
+
+- **Common ve Combined:** Apache, Nginx ve çoğu sunucu.
+- **JSON:** Nginx (`escape=json`), Caddy, Traefik ve Cloudflare Logpush.
+- **IIS** (W3C): Sütunlar dosyadaki `#Fields:` satırından okunur. `c-ip`, `cs-uri-stem` ve `sc-status` gerekir, üçü de
+  varsayılan olarak açıktır. IIS her gün yeni adlı bir dosya açar; `--follow` ise verdiğin dosyada kalır.
+- **AWS Application ve Classic Load Balancer:** AWS bunları sıkıştırılmış saklar: `zcat *.log.gz | sentineld logs -`.
 
 Vekil sunucu veya CDN arkasındaysan adreslerini `--trusted-proxy 10.0.0.0/8` ile bildir (birden çok kez yazılabilir).
 Logda varsa istemci adresi `X-Forwarded-For` içinden alınır: sana ait olmayan son adres. Daha soldakileri istemci
@@ -265,7 +270,7 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
 - **Kaçırır ve yanlış alarm verir.** Temiz rapor güvenlik kanıtı değildir. Bir eğitim yazısındaki saldırı örneği de
   saldırı gibi görünür.
 - **Değerler tek dosya içinde izlenir,** `correlator` da isteği takip etmez, türe göre eşleştirir.
-- **Loglar:** IIS ve AWS yük dengeleyici biçimleri okunmaz. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
+- **Loglar:** AWS yük dengeleyicileri yönlendiren adresi (Referer) kaydetmez. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
   ayrıca) anlaşılır; yanlış parolaya 200 dönen sitede görünmez. 6 saatte 20'den az deneme fark edilmez.
 - **Yanıtlar:** yalnızca yaygın diller ve veritabanları tanınır, kod örneği içindeki sızıntı `LOW` sayılır.
 - **Bilinen açıklar** için kesin sürüm ve `--advisories` ile vereceğin OSV dosyaları gerekir.

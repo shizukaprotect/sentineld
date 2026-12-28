@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Logs of IIS (W3C format, any choice of columns) and of AWS Application and Classic Load Balancers are read.
+  The first steps of a Windows sign-in, which IIS logs as 401, do not count as password guessing, and
+  `--follow` and the panel can read a file that IIS is still writing.
 - More attack forms, found by measuring against the OWASP CRS tests: PHP calls, tags and names put
   together from pieces, Node.js `child_process`, Java class names given as a value or hidden in Base64,
   administration tools after a separator, SQL Server procedures, JSON operators in SQL, IMAP and
