@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
+- Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new

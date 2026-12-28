@@ -105,8 +105,8 @@ class LiveAnalyzer:
 def follow(path: str, from_start: bool = False, poll: float = 0.5,
            stop: Callable[[], bool] = lambda: False) -> Iterator[str]:
     """Yield lines as they are added to *path*, like ``tail -F``: a file that was
-    rotated or truncated is opened again from its beginning. A log whose columns are
-    named by a heading (IIS) yields that heading first."""
+    rotated or truncated is opened again from its beginning, after the rest of the old
+    one. A log whose columns are named by a heading (IIS) yields that heading first."""
     fh = open(path, "rb")
     try:
         if not from_start:
@@ -114,7 +114,7 @@ def follow(path: str, from_start: bool = False, poll: float = 0.5,
             heading = heading_before(fh)
             if heading:
                 yield heading
-        rest = b""
+        rest, fresh = b"", None
         while True:
             chunk = read_written(fh, 65536)
             if chunk:
@@ -125,17 +125,25 @@ def follow(path: str, from_start: bool = False, poll: float = 0.5,
                     yield rest.decode("utf-8", "replace")
                     rest = b""
                 continue
-            if stop():
-                return
-            if _was_replaced(path, fh):
+            if fresh:                           # the old file was read once more, to its end
                 if rest:
                     yield rest.decode("utf-8", "replace")
                 fh.close()
-                fh, rest = open(path, "rb"), b""
+                fh, fresh, rest = fresh, None, b""
+                continue
+            if stop():
+                return
+            if _was_replaced(path, fh):
+                try:
+                    fresh = open(path, "rb")
+                except FileNotFoundError:       # rotated again at this very moment
+                    pass
                 continue
             time.sleep(poll)
     finally:
         fh.close()
+        if fresh:
+            fresh.close()
 
 
 # IIS makes a log longer in advance, and fills what is not written yet with NUL bytes. The end of
@@ -204,4 +212,6 @@ def _was_replaced(path: str, fh) -> bool:
     except OSError:
         return False            # between the two steps of a rotation; keep waiting
     opened = os.fstat(fh.fileno())
-    return (now.st_ino, now.st_dev) != (opened.st_ino, opened.st_dev) or now.st_size < fh.tell()
+    if (now.st_ino, now.st_dev) != (opened.st_ino, opened.st_dev):
+        return now.st_size > 0  # a server writes to the old file until it is told to open the new one
+    return now.st_size < fh.tell()
