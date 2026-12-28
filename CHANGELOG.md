@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `SECURITY.md`: how to report a security problem privately, and what counts as one.
 - Logs of IIS (W3C format, any choice of columns) and of AWS Application and Classic Load Balancers are read.
   The first steps of a Windows sign-in, which IIS logs as 401, do not count as password guessing, and
   `--follow` and the panel can read a file that IIS is still writing.
