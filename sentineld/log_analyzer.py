@@ -175,6 +175,8 @@ class LogAnalyzer:
     >>> a = LogAnalyzer()
     >>> findings = a.feed_lines(open("access.log"))
     >>> report = a.summary()
+
+    An *observer* is given each request with its findings (see :mod:`sentineld.html_report`).
     """
 
     def __init__(
@@ -190,12 +192,14 @@ class LogAnalyzer:
         rules: Iterable[Union[Rule, Correlation]] = (),
         score_threshold: Optional[int] = None,
         sensitivity: int = DEFAULT_SENSITIVITY,
+        observer: Optional[Callable[[LogEvent, List[Finding]], None]] = None,
         ignore: Optional[IgnoreList] = None,
         period: Optional[Period] = None,
     ):
         if score_threshold is not None:
             check_settings(score_threshold, sensitivity)
         self._score_threshold, self._sensitivity = score_threshold, sensitivity
+        self._observer = observer
         self.burst_window = burst_window_seconds
         self.burst_threshold = burst_threshold
         self.enum_distinct_paths = enum_distinct_paths
@@ -269,6 +273,8 @@ class LogAnalyzer:
         new += self._kept(ev, self._check_burst(ev, st))
         new += self._kept(ev, self._check_logins(ev))
         self.findings += new
+        if self._observer:
+            self._observer(ev, new)
         return new
 
     def _kept(self, ev: LogEvent, findings: List[Finding]) -> List[Finding]:
@@ -366,6 +372,11 @@ class LogAnalyzer:
         return new
 
     # -- reporting --------------------------------------------------------- #
+
+    @property
+    def ignored(self) -> Dict[str, int]:
+        """Entries of the :class:`~sentineld.IgnoreList` and how many hits each left out."""
+        return dict(self._ignore.counts) if self._ignore else {}
 
     def summary(self) -> List[Finding]:
         """Return the de-duplicated findings plus the cumulative per-IP ones

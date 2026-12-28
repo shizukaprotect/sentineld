@@ -20,6 +20,8 @@
 - `block` no longer warns about the unused end of a log that IIS is still writing.
 - `logs --since` and `--until` look at a part of a log: `24h`, `7d`, `2026-12-01`, `2026-12-01T14:30+03:00`. In Python:
   `LogAnalyzer(period=...)`.
+- `logs --html report.html` also writes a report in plain words, in English or Turkish (`--lang tr`), as one file that loads
+  nothing and runs no scripts. In Python: `sentineld.html_report.Report`.
 
 ## 1.4.0
 
