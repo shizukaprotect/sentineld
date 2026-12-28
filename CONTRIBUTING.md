@@ -59,8 +59,8 @@ working, `holdout` is for finding out whether the work holds up on values nobody
    ```
 
    Do not open its values and do not adjust the signature to them, even if the number is disappointing. A holdout that
-   was tuned on measures nothing. (If `tests/test_benchmark.py` fails, it prints the values: look at the number only.) The same goes for the halves of public lists marked "test" or "unseen" in
-   [benchmarks/README.md](benchmarks/README.md).
+   was tuned on measures nothing. (If `tests/test_benchmark.py` fails, it prints the values: look at the number only.)
+   The same goes for the halves of public lists marked "test" or "unseen" in [benchmarks/README.md](benchmarks/README.md).
 4. Put the numbers before and after into the pull request, false positives included. A signature that finds more and also
    flags ordinary text is usually not worth it, or belongs at `LOW`.
 
