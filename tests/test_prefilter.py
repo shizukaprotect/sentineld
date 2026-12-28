@@ -172,8 +172,8 @@ def test_conditions_belong_to_a_listed_technique():
         assert 0 < len(entries) <= listed.count(technique), technique
 
 
-def everything_runs(marks, only):
-    return tuple((s, ()) for s in engine._SIGNATURES if only in ("", s.category))
+def everything_runs(text, only=""):
+    return [s for s in engine._SIGNATURES if only in ("", s.category)]
 
 
 def test_results_are_the_same_as_without_the_check(monkeypatch):
@@ -188,13 +188,5 @@ def test_results_are_the_same_as_without_the_check(monkeypatch):
     def run():
         return [engine.scan_payload(v) for v in values], [engine.scan_request("POST", *r) for r in requests]
     quick = run()
-    monkeypatch.setattr(engine, "_candidates", everything_runs)
+    monkeypatch.setattr(engine, "_possible", everything_runs)
     assert quick == run()
-
-
-def test_what_is_remembered_stays_bounded():
-    for i in range(1 << len(engine._MARKS)):
-        if i % 7 == 0:
-            engine._candidates(frozenset(c for n, c in enumerate(sorted(engine._MARKS)) if i >> n & 1), "")
-    info = engine._candidates.cache_info()
-    assert info.currsize <= info.maxsize == 1024

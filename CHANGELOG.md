@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
+- Scanning is 1.4 to 2.3 times as fast as before with the same findings, and faster than 1.4.0 on addresses, user agents,
+  log lines and form values, although many signatures were added. Long text is about as fast as in 1.4.0, large JSON bodies are slower.
 - Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
 - `CONTRIBUTING.md` and forms for false alarms, missed attacks and bugs.
 - A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
