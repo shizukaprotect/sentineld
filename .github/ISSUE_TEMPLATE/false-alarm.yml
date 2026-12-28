@@ -1,0 +1,39 @@
+name: False alarm
+description: Ordinary traffic or code was reported
+title: "False alarm: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove IP addresses, names, e-mail addresses, cookies and tokens first.
+  - type: textarea
+    id: input
+    attributes:
+      label: Smallest input that is reported
+      description: The command with the request, log line or code. One parameter is usually enough.
+      placeholder: sentineld scan GET "/search?q=..."
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What sentineld says
+      description: The finding with its severity and technique, such as "MEDIUM sqli/quote_comment"
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is harmless
+      description: What is this text, and how often do you see it?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of "sentineld --version", or the commit
+    validations:
+      required: true

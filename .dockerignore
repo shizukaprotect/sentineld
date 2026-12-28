@@ -1,0 +1,5 @@
+# Only what the image needs
+*
+!LICENSE
+!sentineld
+**/__pycache__
