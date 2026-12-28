@@ -13,6 +13,8 @@
   fields and JSON included. It writes to the log or calls a function of yours, and never blocks or changes a request.
 - `logs --follow --notify URL`: a summary of the alerts for a webhook, as JSON or as text for Slack, Discord or ntfy, at most
   once a minute. Counts and kinds of attack are sent, addresses only with `--notify-addresses`, and nothing from the log's text.
+- Logs joined out of order, such as `cat access.log access.log.1 | sentineld logs -`, no longer make requests of different
+  hours or days look like a burst or like password guessing.
 
 ## 1.4.0
 
