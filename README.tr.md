@@ -305,7 +305,7 @@ sentineld agents run . --format sarif --output out.sarif # kod tarama araçları
 |---|---|---|
 | Güvenlik | `secrets` | Koda gömülü anahtar, token ve parolalar, hep maskeli gösterilir |
 | Güvenlik | `python-security` | Enjeksiyon, güvensiz deserialization, TLS ve zayıf kripto, sözdizimi ağacından. İstek verisini dosyalar arasında izler |
-| Güvenlik | `polyglot-security` | JavaScript/TypeScript, PHP ve shell: istek girdisini tehlikeli çağrıya kadar izler |
+| Güvenlik | `polyglot-security` | JavaScript/TypeScript, PHP ve shell: istek girdisini tehlikeli çağrıya kadar, shell dışında dosyalar arasında da izler |
 | Güvenlik | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
 | Güvenlik | `dependencies` | Sabitlenmemiş ve benzer adlı paketler; yerel OSV dosyalarından bilinen açıklar |
 | Güvenlik | `integrity` | `sentineld agents snapshot` sonrası değişen dosyalar |
@@ -420,7 +420,11 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
   `eval`'e ve güvensiz yüklemeye kadar; uyarı, verinin geçtiği yolu gösterir. Veritabanına, oturuma, global değişkene veya başka
   bir metotta atanan özniteliğe yazılınca, `*args` ve `**kwargs` ile, geri çağrılarda ve fonksiyon adıyla seçildiğinde iz kaybolur.
   Flask, Django, FastAPI ve benzerlerinin bilinen istek nesneleri tanınır; test dosyalarına bakılmaz.
-- **JavaScript, PHP ve shell:** değerler tek dosya içinde izlenir. `correlator` isteği takip etmez, türe göre eşleştirir.
+- **JavaScript, TypeScript ve PHP de dosyadan dosyaya izlenir:** import'lar, fonksiyonlar, metotlar ve PHP include'ları üzerinden, ama
+  yalnızca SQL'e, komutlara, koda ve `unserialize`'a kadar. Dosya yolu, adres, yönlendirme ve HTML tek dosya içinde izlenir;
+  dosyalar arasında bu uyarıların neredeyse hepsi yanlış çıktı. `@/lib` gibi kısaltılmış import'lar, paketler, geri çağrılar ve
+  aynı adı taşıyan birden çok fonksiyon ya da sınıf çözülmez.
+- **Shell betikleri** tek dosya içinde izlenir. `correlator` isteği takip etmez, türe göre eşleştirir.
 - **Loglar:** AWS yük dengeleyicileri yönlendiren adresi (Referer) kaydetmez. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
   ayrıca) anlaşılır; yanlış parolaya 200 dönen sitede görünmez. 6 saatte 20'den az deneme fark edilmez.
 - **Yanıtlar:** yalnızca yaygın diller ve veritabanları tanınır, kod örneği içindeki sızıntı `LOW` sayılır.

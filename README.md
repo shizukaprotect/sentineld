@@ -306,7 +306,7 @@ sentineld agents run . --format sarif --output out.sarif # for code scanning
 |---|---|---|
 | Security | `secrets` | Hard-coded keys, tokens and passwords, always shown redacted |
 | Security | `python-security` | Injection, unsafe deserialisation, TLS and weak crypto, from the syntax tree. Follows request data across files |
-| Security | `polyglot-security` | JavaScript/TypeScript, PHP and shell: follows request input to the dangerous call |
+| Security | `polyglot-security` | JavaScript/TypeScript, PHP and shell: follows request input to the dangerous call, also across files (not in shell scripts) |
 | Security | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
 | Security | `dependencies` | Unpinned and look-alike packages; known advisories from local OSV files |
 | Security | `integrity` | Files changed since `sentineld agents snapshot` |
@@ -422,7 +422,11 @@ There is no production traffic in these numbers. Method, more data and what is m
   `eval` and unsafe loading; the message names the way. It gets lost in a database, a session, a global variable, an
   attribute set in another method, `*args` and `**kwargs`, callbacks, and code that picks a function by its name. It is
   recognised in the usual request objects of Flask, Django, FastAPI and similar frameworks, not in test files.
-- **JavaScript, PHP and shell:** values are followed within one file. `correlator` matches by type, not by tracing a request.
+- **JavaScript, TypeScript and PHP: also from file to file,** through imports, functions, methods and PHP includes, but only to SQL,
+  commands, code and `unserialize`. Paths, addresses, redirects and HTML are followed within one file: across files nearly
+  every such report was a false alarm. Not resolved: import aliases such as `@/lib`, packages, callbacks, and functions
+  or classes whose name exists more than once.
+- **Shell scripts** are followed within one file. `correlator` matches by type, not by tracing a request.
 - **Logs:** AWS load balancers do not record the referrer. A refused login is recognised by status 401 or 403
   (and on WordPress); a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
 - **Responses:** only common languages and databases are recognised, and a leak inside a code sample counts as `LOW`.
