@@ -38,6 +38,10 @@
   Toolkit and Jelly, when they reach for the server's objects, files or commands. `{{ user.name }}` stays LOW.
 - Program code as a value (`code_injection`): PHP, Python, JavaScript, Ruby, Groovy, Lua, ASP and ColdFusion, server-side and edge-side
   includes, and formulas that start a program from a spreadsheet.
+- More script injection: leaving an attribute or a tag (`"><b>`), strings closed with `}` or a backtick, functions reached by an indirect
+  spelling, and scripts that send away the cookie. New techniques: `markup_breakout`, `data_theft`.
+- XInclude under any prefix and XSLT stylesheets that read files or call functions (`stylesheet_injection`), and a new class `xpath`.
+- A header after a line break in the path, or after a written-out `\r\n`, and one more form of LDAP filters.
 
 ## 1.4.0
 

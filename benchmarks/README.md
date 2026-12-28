@@ -93,6 +93,39 @@ The last row went up because that list contains scanner traffic (`union select`,
 `|ping -n 1`, `|id|`, `/.svn/entries`). Read by hand, the flagged values all looked
 like probes, so it is not a clean measure of false positives.
 
+### Markup, XML, XPath, LDAP and headers, after 1.4.0
+
+The public lists are PayloadsAllTheThings (`22a2a5f0`) and SecLists (`19ed1ea6`), both under the MIT licence: for XSS `XSS Injection/Intruders` except
+`jsonp_endpoint.txt`, and `robot-friendly`, `Polyglots` and `URI-XSS.fuzzdb.txt` of `Fuzzing`; for XXE `XXE Injection/Intruders`, `XXE-Fuzzing.txt` and
+`XML-FUZZ.txt`; for LDAP `LDAP_FUZZ.txt`, `LDAP_FUZZ_SMALL.txt` and `LDAP.Fuzzing.txt`; for headers `crlfinjection.txt`.
+Each distinct line is one value, and an even first byte of its SHA-256 puts it into the half that was read, an odd one into
+the unseen half. No value of either list is in this repository. The CRS and Nuclei halves are those of the sections about
+them. The signatures were finished first, then every unseen set was scored once with 1.4.0 and once with the change.
+
+| Set | n | found, 1.4.0 → after |
+|---|---:|---:|
+| HttpParams XSS | 532 | 74.6% → **79.3%** |
+| Public lists, XSS, unseen half | 4837 | 88.9% → 89.6% |
+| Public lists, XSS, half that was read | 4923 | 88.5% → 89.8% |
+| Public lists, XXE, unseen half | 80 | 47.5% → 53.8% |
+| Public lists, XXE, half that was read | 82 | 46.3% → 58.5% |
+| Public lists, LDAP, unseen half | 19 | 21.1% → 21.1% |
+| Public lists, headers, unseen half | 8 | 100% → 100% |
+| CRS tests, XSS, unseen half | 115 | 40.0% → **46.1%** |
+| CRS tests, protocols, path traversal, remote inclusion, unseen half | 88 | 36.4% → 38.6% |
+| Nuclei `xss`, unseen half, log | 627 | 76.6% → 77.2% |
+| Nuclei `xss`, unseen half, request | 627 | 94.4% → 95.1% |
+| Nuclei `xxe`, unseen half, log | 23 | 8.7% → 8.7% |
+| Nuclei `xxe`, unseen half, request | 23 | 82.6% → 82.6% |
+| Nuclei `crlf`, unseen half | 6 | 66.7% → 66.7% |
+
+False positives: still none in the 19,304 HttpParams values and 1 of 103 in the bundled holdout. In 5,000 paragraphs of the
+Turkish JavaScript tutorial, two with a script tag in the code are new (64 → 66); You Don't Know JS (3), java-design-patterns
+(22) and php/doc-tr (12) did not change. These four texts were also used to narrow the signatures. XPath had no
+list to measure it on. The LDAP lists are mostly single characters.
+
+Values per second fell by 0 to 23%, depending on the text (processor time, median of 15 alternating rounds).
+
 ### After 1.3.0
 
 Before and after the signatures added since 1.3.0, same mode and threshold, both scored on
@@ -330,6 +363,10 @@ Values per second fell by 12 to 21%, depending on the text (processor time, medi
 
 - **Raw markup and code.** `<script>…</script>` or `onclick="…"` in a tutorial looks
   the same as an attack and is flagged at `HIGH`. Exempt fields meant to hold code.
+- **Embedded pages.** `<iframe src="https://…">`, `<embed>`, `<object data=…>`, `<form action=…>` and links to other
+  sites are not flagged, and neither is a bare `alert(1)`: comments and tutorials contain them.
+- **XXE in logs.** The document is in the body of the request, which an access log does not hold. It is found where
+  the request itself is scanned. Compressed documents (`SAMLRequest`) are not unpacked.
 - **Quoting an attack.** "What does ' OR 1=1 mean" is flagged.
 - **Plain internal URLs.** `http://localhost/admin` and private addresses are only
   `LOW`, because development callbacks look identical.
