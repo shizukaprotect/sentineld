@@ -126,6 +126,40 @@ not from the "test" half as above, and the MDN rows use `files/en-us/learn_web_d
 so compare these rows only with themselves. The public attack lists marked "test" were not
 measured again: which files and which half went into them was not recorded.
 
+### With the trained model
+
+`--ml` asks a small model about values without a signature hit of `MEDIUM` or above. How it was trained and how its
+threshold was chosen is in [`ml/README.md`](../ml/README.md). Value mode, threshold `MEDIUM`, both columns on the same
+values with the signatures of 1.4.0. The model and its threshold were frozen before these sets were scored, once. The
+exception is the `dev` split: its benign values were looked at while the training data was put together.
+
+| Set | n | signatures → with model |
+|---|---:|---:|
+| Bundled corpus, dev, attacks | 183 | 98.9% → 98.9% |
+| **Bundled corpus, holdout, attacks** | 124 | 96.0% → 96.0% |
+| HttpParams SQLi | 10852 | 95.7% → 98.2% |
+| HttpParams XSS | 532 | 74.6% → 93.4% |
+| HttpParams command injection | 89 | 66.3% → 67.4% |
+| HttpParams traversal | 290 | 50.7% → 78.6% |
+| Bundled corpus, dev, benign | 155 | 0% → 0% |
+| Bundled corpus, holdout, benign | 103 | 1.0% → 1.0% |
+| HttpParams benign values | 19304 | 0% → 0% |
+| Turkish JavaScript tutorial, text | 5000 | 0.08% → 0.22% |
+| Turkish JavaScript tutorial, with code | 5000 | 1.44% → 1.80% |
+| You Don't Know JS, text | 3772 | 0% → 0% |
+| You Don't Know JS, with code | 5000 | 0.08% → 0.08% |
+
+The paragraphs were drawn anew, so compare these rows only with themselves. HttpParams was put together from public
+tools and lists that the training lists also draw from. Near-duplicates were removed from the training data, but its
+style is still familiar to the model; the bundled holdout, where nothing is gained, is the more independent of the two.
+
+Values per second, processor time, median of 9 alternating rounds: HttpParams benign values 40,600 → 36,400, bundled
+holdout benign 20,700 → 12,600 and attacks 21,200 → 21,000, Turkish tutorial text 8,000 → 4,300 and with code 6,400 → 3,600.
+
+```bash
+python -m benchmarks.evaluate --ml
+```
+
 ### OWASP CRS regression tests
 
 The [CRS](https://github.com/coreruleset/coreruleset) (`f6d2825`) has tests for each of its rules. They were run as

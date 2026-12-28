@@ -166,7 +166,8 @@ def _parse_balancer(text: str) -> Optional[Dict[str, Any]]:
 class LogAnalyzer:
     """
     Stateful analyzer. Feed it lines (or events); it accumulates per-IP state and
-    returns findings. Thresholds are configurable. With *score_threshold*, a request
+    returns findings. Thresholds are configurable, and *ml* also asks the trained model
+    about query values (see :mod:`sentineld.ml`). With *score_threshold*, a request
     whose findings add up to it is reported once more, as ``score/request_score``.
 
     >>> a = LogAnalyzer()
@@ -188,6 +189,7 @@ class LogAnalyzer:
         score_threshold: Optional[int] = None,
         sensitivity: int = DEFAULT_SENSITIVITY,
         ignore: Optional[IgnoreList] = None,
+        ml: bool = False,
     ):
         if score_threshold is not None:
             check_settings(score_threshold, sensitivity)
@@ -207,6 +209,7 @@ class LogAnalyzer:
         self._ignore = ignore
         self._proxies = parse_networks(trusted_proxies)
         self._w3c = W3CReader()
+        self._ml = ml
         self._logins = LoginWatch(login_window_seconds, login_failures)
         self._state: dict[str, _IpState] = defaultdict(_IpState)
         self._emitted_burst: set[str] = set()
@@ -273,7 +276,7 @@ class LogAnalyzer:
         for where, value in (("path", ev.path), ("referer", ev.referer), ("user-agent", ev.ua)):
             if not value or value == "-":
                 continue
-            for f in (scan_target(value, where, self._ignore) if where == "path"
+            for f in (scan_target(value, where, self._ignore, self._ml) if where == "path"
                       else self._kept(ev, scan_payload(value, where))):
                 # Raw bytes in a malformed line are not evasion of anything.
                 if where == "path" and not ev.method and f.category == "evasion":

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `--ml` for `scan` and `logs`, `ml=True` in Python: a small trained model also judges the values that no signature
+  reported. Off by default. See [`ml/`](ml/README.md).
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new

@@ -115,7 +115,7 @@ def _log_options(args) -> dict:
     threshold, sensitivity = _score_settings(args)
     rules = _sigma_rules(args.sigma)
     return {"score_threshold": threshold, "sensitivity": sensitivity,
-            "rules": rules, "ignore": _ignore_list(args, rules),
+            "rules": rules, "ignore": _ignore_list(args, rules), "ml": args.ml,
             "burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
             "login_window_seconds": args.login_window, "login_failures": args.login_failures,
             "trusted_proxies": args.trusted_proxy or []}
@@ -231,7 +231,7 @@ def _cmd_scan(args) -> int:
             k, v = h.split(":", 1)
             headers[k.strip()] = v.strip()
     ignore = _ignore_list(args)
-    found = scan_request(args.method, args.path, headers, args.body, ignore)
+    found = scan_request(args.method, args.path, headers, args.body, ignore, args.ml)
     _tell_ignored(ignore)
     findings = [f for f in found if f.severity >= args.min_severity]
     threshold, sensitivity = _score_settings(args)
@@ -372,6 +372,10 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--body")
     ps.add_argument("--header", action="append", help='e.g. --header "User-Agent: curl/8"')
     ps.set_defaults(func=_cmd_scan)
+    for command in (pl, ps):
+        command.add_argument("--ml", action="store_true",
+                             help="also ask a small trained model about values that no rule matched "
+                                  "(reported as model/attack_like_value, MEDIUM)")
 
     pr = sub.add_parser("response", parents=[common],
                         help="look for what a saved response body gives away (nothing is requested)")

@@ -1,0 +1,30 @@
+sentineld
+Copyright (c) 2026 sentineld contributors. Released under the MIT License (see LICENSE).
+
+The model in sentineld/ml_model.json was trained on the public data below. It contains learned
+weights for hashed pieces of text, not the data itself; none of the data is part of sentineld.
+Commits are pinned in ml/fetch.sh.
+
+Attack lists
+  swisskyrepo/PayloadsAllTheThings 22a2a5f0          MIT, Copyright (c) 2019 Swissky
+  danielmiessler/SecLists 19ed1ea6                   MIT, Copyright (c) 2018 Daniel Miessler
+
+Ordinary text, code, addresses and user agents
+  danielmiessler/SecLists 19ed1ea6 (user agents)     MIT, Copyright (c) 2018 Daniel Miessler
+  monperrus/crawler-user-agents 61fa5a22             MIT, Copyright (c) 2017 Martin Monperrus
+  laravel/docs e53aa7b7                              MIT, Copyright (c) Taylor Otwell
+  public-apis/public-apis 549fabe7                   MIT, Copyright (c) 2022 public-apis
+  lerocha/chinook-database 7f677725                  MIT, Copyright (c) 2008-2024 Luis Rocha
+  joke2k/faker a96131c9 (names and words)            MIT, Copyright (c) 2012 Daniele Faraglia
+  rust-lang/book 0dc9b6b2                            MIT or Apache-2.0
+  pallets/jinja b09c8735 (documentation)             BSD-3-Clause, Copyright 2007 Pallets
+  django/django bb4be85f (documentation)             BSD-3-Clause, Copyright (c) Django Software Foundation
+                                                     and individual contributors
+  github/gitignore 2dd7806f                          CC0-1.0
+  EbookFoundation/free-programming-books 1a2398c1    CC BY 4.0, the project's contributors
+  tldr-pages/tldr a1ee2fd1                           CC BY 4.0, the tldr-pages team and contributors
+  reactjs/tr.react.dev 18584643 (documentation)      CC BY 4.0, the project's contributors
+  reactjs/es.react.dev e91a76a9 (documentation)      CC BY 4.0, the project's contributors
+  vuejs/docs f66b5825                                CC BY 4.0, Yuxi (Evan) You and contributors
+
+CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
