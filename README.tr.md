@@ -117,6 +117,20 @@ with NetSentry(ports=[2323], on_event=print, bind_host="0.0.0.0"):
 > **Önce uyar, sonra engelle.** Eşleşme bir işarettir, hüküm değil. `--min-severity MEDIUM` ile başla, kendi trafiğini
 > izle, engellemeyi ancak ondan sonra düşün.
 
+### Konteynerde
+
+Hazır bir imaj yok, bu depodan kendin oluşturursun. Yalnızca Python taban imajı indirilir:
+
+```sh
+docker build -t sentineld https://github.com/shizukaprotect/sentineld.git
+docker run --rm --init -v "$PWD:/logs:ro" sentineld logs /logs/access.log
+docker run --rm --init -v /var/log/nginx:/logs:ro sentineld logs access.log --follow      # dosyayı değil klasörü bağla
+```
+
+Sıradan bir kullanıcı olarak çalışır, ağa ihtiyaç duymaz ve hiçbir şey yazmaz; yani `--network none --read-only` ile de
+çalışır. Bir logu okuyamazsa logun grubunu ekle, örneğin `--group-add "$(stat -c %g access.log)"`. `host` ve `panel` ise
+doğrudan makinede çalıştırılmalı: konteynerde `host` yalnızca konteyneri görür, panele de ulaşılamaz.
+
 <a id="canli-izleme"></a>
 
 <img src="docs/assets/readme/h-05-tr.png" width="100%" alt="05 Canlı izleme">

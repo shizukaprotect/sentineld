@@ -117,6 +117,20 @@ with NetSentry(ports=[2323], on_event=print, bind_host="0.0.0.0"):
 > **Alert first, block later.** A match is a signal, not a verdict. Start from `--min-severity MEDIUM`, watch your own
 > traffic, and only then think about blocking.
 
+### In a container
+
+There is no ready-made image; build it from this repository. Only its Python base image is downloaded:
+
+```sh
+docker build -t sentineld https://github.com/shizukaprotect/sentineld.git
+docker run --rm --init -v "$PWD:/logs:ro" sentineld logs /logs/access.log
+docker run --rm --init -v /var/log/nginx:/logs:ro sentineld logs access.log --follow      # mount the folder, not the file
+```
+
+It runs as an ordinary user, needs no network and writes nothing, so `--network none --read-only` works too. If it may not
+read a log, add the log's group, for example `--group-add "$(stat -c %g access.log)"`. `host` and `panel` belong on the machine
+itself: in a container, `host` sees only the container and the panel cannot be reached.
+
 <a id="monitoring"></a>
 
 <img src="docs/assets/readme/h-05.png" width="100%" alt="05 Monitoring">
