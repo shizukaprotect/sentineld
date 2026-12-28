@@ -109,6 +109,16 @@ entry is an error, and the ignored hits are counted:
 sentineld logs access.log --ignore "sqli/quote_comment path=/search param=q"   # or --ignore-file FILE
 ```
 
+No rule matched, but it still looks like an attack? With `--ml`, a small trained model also judges those query, form
+and JSON values:
+
+```sh
+sentineld logs access.log --ml           # also for scan; in Python: scan_request(..., ml=True)
+```
+
+Its findings are called `model/attack_like_value` and always `MEDIUM`. It runs on your machine, needs no other
+package and is off by default, because it also raises more false alarms: see [Measured](#measured).
+
 ```python
 from sentineld import NetSentry, scan_request
 
@@ -395,6 +405,9 @@ Public data that was not looked at while tuning, at `MEDIUM` and above:
 | Ordinary values | 19,304 | 0 false alarms |
 
 On 5,000 paragraphs of a Turkish JavaScript tutorial, 0.08% raised a false alarm, or 1.38% with code samples included.
+With `--ml`, the four attack rows rise to 98.2%, 93.4%, 67.4% and 78.6%, still without a false alarm on the ordinary
+values. On the tutorial, false alarms rise from 0.08% to 0.22%, or from 1.44% to 1.80% with code (a new sample). Ordinary
+text takes 12 to 85% longer to scan.
 There is no production traffic in these numbers. Method, more data and what is missed: [`benchmarks/`](benchmarks/README.md).
 
 <a id="limits"></a>

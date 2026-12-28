@@ -45,6 +45,7 @@ def known_techniques() -> Dict[str, str]:
 
     names = {f"evasion/{t}": _PARAM for t in _EVASION}
     names.update({f"{category}/{sig[0]}": _PARAM for category, sigs in _CLASSES for sig in sigs})
+    names["model/attack_like_value"] = _PARAM       # sentineld.ml
     names.update({f"recon/automation_ua:{needle}": _REQUEST for needle, _, _ in _AUTOMATION_UA})
     return {**names, **_FROM_LOGS}
 

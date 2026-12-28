@@ -1,6 +1,7 @@
 # Shipped in the sdist only; an installed "benchmarks" or "tests" module could
 # clash with other packages.
-include CHANGELOG.md
+include CHANGELOG.md NOTICE
 recursive-include benchmarks *.py *.jsonl *.md
 recursive-include tests *.py
 recursive-include examples *
+recursive-include ml *.py *.sh *.md

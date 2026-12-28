@@ -42,6 +42,8 @@
   spelling, and scripts that send away the cookie. New techniques: `markup_breakout`, `data_theft`.
 - XInclude under any prefix and XSLT stylesheets that read files or call functions (`stylesheet_injection`), and a new class `xpath`.
 - A header after a line break in the path, or after a written-out `\r\n`, and one more form of LDAP filters.
+- `--ml` for `scan` and `logs`, `ml=True` in Python: a small trained model also judges the values that no signature
+  reported. Off by default. See [`ml/`](ml/README.md).
 
 ## 1.4.0
 

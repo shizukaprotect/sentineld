@@ -53,24 +53,24 @@ def load_external(path: str, label: str, limit: int = 0) -> List[Sample]:
     return [Sample(v, label, "external") for v in values]
 
 
-def scan(value: str, mode: str = "value") -> List[Finding]:
+def scan(value: str, mode: str = "value", ml: bool = False) -> List[Finding]:
     """``value``: the bare string. ``query``: the string form-encoded into a query
     parameter, as a server log shows it; a value that is a path is requested as is."""
     if mode == "value":
-        return scan_payload(value)
+        return scan_payload(value, ml=ml)
     is_target = value.startswith("/") and not any(c.isspace() for c in value)
-    return scan_request("GET", value if is_target else "/search?page=1&q=" + quote_plus(value) + "&lang=tr")
+    return scan_request("GET", value if is_target else "/search?page=1&q=" + quote_plus(value) + "&lang=tr", ml=ml)
 
 
 def evaluate(samples: Iterable[Sample], mode: str = "value",
-             threshold: Severity = Severity.MEDIUM) -> dict:
+             threshold: Severity = Severity.MEDIUM, ml: bool = False) -> dict:
     classes: Dict[str, Counter] = defaultdict(Counter)
     noisy: Counter = Counter()
     errors: List[dict] = []
     size = 0
     start = time.perf_counter()
     for s in samples:
-        findings = scan(s.value, mode)
+        findings = scan(s.value, mode, ml)
         size += len(s.value)
         hits = [f for f in findings if f.severity >= threshold]
         c = classes[s.label]
@@ -149,6 +149,7 @@ def _parse(argv: Optional[List[str]]) -> argparse.Namespace:
     p.add_argument("--label", action="append", default=[], metavar="CLASS",
                    help='attack class or "benign"; one per --external, or one for all')
     p.add_argument("--limit", type=int, default=0, help="sample at most N values per external file")
+    p.add_argument("--ml", action="store_true", help="also ask the trained model, see ml/")
     p.add_argument("--errors", action="store_true", help="list misses and false positives")
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
@@ -175,7 +176,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     modes = ["value", "query"] if args.mode == "both" else [args.mode]
-    results = {f"{name}:{mode}": evaluate(samples, mode, Severity[args.threshold])
+    results = {f"{name}:{mode}": evaluate(samples, mode, Severity[args.threshold], args.ml)
                for name, samples in sets for mode in modes}
     if args.json:
         if not args.errors:

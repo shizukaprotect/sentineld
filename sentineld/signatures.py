@@ -1515,11 +1515,11 @@ def _holds(needs: Tuple[_Condition, ...], text: str) -> bool:
     return True
 
 
-def scan_payload(value: str, where: str = "") -> List[Finding]:
+def scan_payload(value: str, where: str = "", ml: bool = False) -> List[Finding]:
     """
     Inspect a single value (one query param, header, or body field) and return
     all findings. Evasion checks run on the raw value; attack-class checks run
-    on the normalised value.
+    on the normalised value. *ml* also asks the trained model, see :mod:`sentineld.ml`.
     """
     if value is None:
         return []
@@ -1529,7 +1529,16 @@ def scan_payload(value: str, where: str = "") -> List[Finding]:
 
     attacks = _scan_classes(raw, where)
     hides_attack = any(f.severity >= Severity.MEDIUM for f in attacks)
-    return _scan_evasion(raw, where, hides_attack) + attacks
+    found = _scan_evasion(raw, where, hides_attack) + attacks
+    return found + _ask_model(raw, where, found) if ml else found
+
+
+def _ask_model(value: str, where: str, found: List[Finding]) -> List[Finding]:
+    """What the trained model says about a value that the signatures did not object to."""
+    if any(f.severity >= Severity.MEDIUM for f in found):
+        return []
+    from .ml import judge       # loads the model
+    return judge(value, where)
 
 
 # "?fields=name|id" and "?q=dog & cat" look just like the shortest shell probes.
@@ -1639,7 +1648,7 @@ def _body_values(body: str) -> List[str]:
     return _query_values(text) if "=" in text and "\n" not in text else []
 
 
-def _with_fields(whole: str, values: List[str], where: str) -> List[Finding]:
+def _with_fields(whole: str, values: List[str], where: str, ml: bool = False) -> List[Finding]:
     """Scan *whole* and each field. Some signatures depend on where a value
     starts, and a quote in an earlier field must not hide an attack in a later one."""
     best = {(f.category, f.technique): f for f in scan_payload(whole, where)}
@@ -1648,24 +1657,26 @@ def _with_fields(whole: str, values: List[str], where: str) -> List[Finding]:
         if _HARMLESS.fullmatch(value) and not inside:
             continue
         hidden = [f for f in _scan_classes(inside, where) if f.severity >= Severity.MEDIUM] if inside else []
-        for f in _scan_classes(value, where) + hidden:
+        found = _scan_classes(value, where) + hidden
+        for f in found + _ask_model(value, where, found) if ml else found:
             known = best.get((f.category, f.technique))
             if known is None or f.severity > known.severity:
                 best[(f.category, f.technique)] = f
     return list(best.values())
 
 
-def scan_target(target: str, where: str = "path", ignore: "Optional[IgnoreList]" = None) -> List[Finding]:
+def scan_target(target: str, where: str = "path", ignore: "Optional[IgnoreList]" = None,
+                ml: bool = False) -> List[Finding]:
     """Scan a request target: the whole of it and each query parameter."""
-    found = _with_fields(target, _query_values(target.partition("?")[2]), where)
+    found = _with_fields(target, _query_values(target.partition("?")[2]), where, ml)
     if not ignore or not found:
         return found
     from .exceptions import target_without
-    return ignore.keep(found, target, lambda names: scan_target(target_without(target, names), where))
+    return ignore.keep(found, target, lambda names: scan_target(target_without(target, names), where, ml=ml))
 
 
-def _scan_body(body: str) -> List[Finding]:
-    return _with_fields(body, _body_values(body), "body")
+def _scan_body(body: str, ml: bool = False) -> List[Finding]:
+    return _with_fields(body, _body_values(body), "body", ml)
 
 
 def scan_request(
@@ -1674,6 +1685,7 @@ def scan_request(
     headers: Optional[dict] = None,
     body: Optional[str] = None,
     ignore: "Optional[IgnoreList]" = None,
+    ml: bool = False,
 ) -> List[Finding]:
     """
     Convenience wrapper that scans a whole request: the path+query string, the
@@ -1681,16 +1693,17 @@ def scan_request(
     X-Forwarded-For). X-Filename is treated as the name of an upload. Every other
     header is checked for JNDI lookups only, since those fire from any logged header. Returns findings, highest severity first.
 
-    *ignore* leaves out known harmless hits, see :mod:`sentineld.exceptions`.
+    *ignore* leaves out known harmless hits, see :mod:`sentineld.exceptions`. *ml* also asks the
+    trained model about each query, form and JSON value, see :mod:`sentineld.ml`.
     """
     target = _text(path)
-    findings = scan_target(target, "path", ignore)
+    findings = scan_target(target, "path", ignore, ml)
     if body:
         text = _text(body)
-        found = _scan_body(text)
+        found = _scan_body(text, ml)
         if ignore and found:
             from .exceptions import body_without
-            found = ignore.keep(found, target, lambda names: _scan_body(body_without(text, names)))
+            found = ignore.keep(found, target, lambda names: _scan_body(body_without(text, names), ml))
         findings += found
     in_headers: List[Finding] = []
     if headers:

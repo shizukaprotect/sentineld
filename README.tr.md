@@ -109,6 +109,16 @@ Yanlış yazılan kayıt hata verir, yok sayılanların sayısı yazılır:
 sentineld logs access.log --ignore "sqli/quote_comment path=/search param=q"   # veya --ignore-file DOSYA
 ```
 
+Hiçbir kurala uymayan ama yine de saldırıya benzeyen değerler için `--ml` ekle. Eğitilmiş küçük bir model; sorgu, form
+ve JSON değerlerinden kuralların yakalamadıklarına ayrıca bakar:
+
+```sh
+sentineld logs access.log --ml           # scan ile de çalışır; Python'da: scan_request(..., ml=True)
+```
+
+Bulguları `model/attack_like_value` adıyla, hep `MEDIUM` olarak bildirilir. Model kendi makinende çalışır, başka
+paket istemez. Yanlış alarmı da artırdığı için varsayılan olarak kapalıdır, bkz. [Ölçümler](#olcumler).
+
 ```python
 from sentineld import NetSentry, scan_request
 
@@ -392,7 +402,10 @@ Ayar yapılırken bakılmayan açık veri, `MEDIUM` ve üstü:
 | Dizin gezme | 290 | %58,6 |
 | Sıradan değerler | 19.304 | 0 yanlış alarm |
 
-Türkçe bir JavaScript eğitiminin 5.000 paragrafında yanlış alarm oranı %0,08, kod örnekleri de dahilken %1,38. Bu
+Türkçe bir JavaScript eğitiminin 5.000 paragrafında yanlış alarm oranı %0,08, kod örnekleri de dahilken %1,38.
+`--ml` ile dört saldırı satırı %98,2, %93,4, %67,4 ve %78,6'ya çıkar, sıradan değerlerde yine yanlış alarm olmaz. Eğitim
+metninde ise yanlış alarm %0,08'den %0,22'ye, kodla birlikte %1,44'ten %1,80'e yükselir (yeni bir örneklem). Sıradan metni
+taramak %12 ile %85 arası daha uzun sürer. Bu
 sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar: [`benchmarks/`](benchmarks/README.md) (İngilizce).
 
 <a id="sinirlar"></a>
