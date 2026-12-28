@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `sentineld.middleware`: watches the requests of a Flask, Django, FastAPI or other WSGI or ASGI app from the inside, form
+  fields and JSON included. It writes to the log or calls a function of yours, and never blocks or changes a request.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new

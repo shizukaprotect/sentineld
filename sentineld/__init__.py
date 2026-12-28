@@ -16,6 +16,7 @@ passive:
   - host_scan    : surface local artifacts and runtime signals of offensive
                    tooling running on a host (for incident response)
   - net_sentry   : a passive TCP sentry that records inbound connection attempts
+  - middleware   : watch the requests of a WSGI or ASGI app, without ever blocking one
   - agents       : a team of security and development agents that scan a project,
                    correlate findings and propose reviewed patches
 

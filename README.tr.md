@@ -161,6 +161,29 @@ Sigma, tespit kuralları için ortak bir biçimdir. sentineld web sunucusu kural
 adresten 5 dakikada 10 kez" gibi birleştirme kuralları da buna dahildir (`event_count`, `value_count`, `temporal`; `gt`
 veya `gte` ile). Pakette hazır kural yoktur. Erişim logunun yanıtlayamadığı kural atlanır ve nedeni yazılır.
 
+### Python uygulamanın içinde
+
+```python
+from sentineld.middleware import ASGIMiddleware, WSGIMiddleware
+
+app.wsgi_app = WSGIMiddleware(app.wsgi_app)              # Flask
+application = WSGIMiddleware(get_wsgi_application())     # Django, wsgi.py içinde
+app.add_middleware(ASGIMiddleware)                       # FastAPI, Starlette
+```
+
+Form alanları ve JSON erişim loguna yazılmaz, burada onlar da taranır. `MEDIUM` ve üstü bulgular `sentineld` adlı logger'a
+yazılır. İstersen sözlük olarak kendi fonksiyonuna da gelir: `WSGIMiddleware(app, on_event=print)`. **Hiçbir isteği
+engellemez, değiştirmez,** bunun için bir seçenek de yoktur.
+
+- Tarama ayrı bir thread'de yapılır: kimse onu beklemez, orada çıkan hata uygulamana ulaşmaz. Sunucun thread çalıştırmıyorsa
+  `background=False` ver.
+- Kayıtta sayfa, saldırı türü ve alanın adı bulunur. Gönderilen değer yazılmaz, çünkü parola olabilir. Sayfanın yolu ise
+  yazılır, yani `/reset/TOKEN` gibi gizli bir bağlantı da görünür.
+- Gövdenin, uygulamanın okuduğu kadarıyla, ilk 64 KB'ı incelenir (`max_body`). Yüklenen dosyaların içi değil, yalnızca adı taranır.
+- Vekil sunucu arkasındaysan `trusted_proxies=["10.0.0.0/8"]` ver, Unix soketiyle bağlanıyorsa `["unix"]`. `min_severity`,
+  `ignore=IgnoreList([...])` ve `score_threshold` komut satırındaki gibi çalışır.
+- Her istek tek başına değerlendirilir. İstek patlaması ve parola denemesi için log gerekir.
+
 ### Kendi trafiğin, yalnızca sana
 
 ```sh
