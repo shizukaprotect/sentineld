@@ -35,6 +35,7 @@ from .scoring import DEFAULT_SENSITIVITY, DEFAULT_THRESHOLD, SENSITIVITIES, scor
 from .signatures import Severity, scan_request
 from .blocklist import FORMATS, Blocklist, render
 from .log_analyzer import LogAnalyzer
+from .log_files import LogFiles
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList, read_entries
 from .host_scan import scan_host
@@ -175,21 +176,29 @@ def _cmd_follow(args) -> int:
     return 1 if alerted else 0
 
 
+def _read_logs(args, target, analyzer: LogAnalyzer) -> bool:
+    """Feed the logs to *target*, which is the analyzer or a block list. False if some of it could not be read."""
+    if args.access_log == "-" and not args.more_logs:
+        target.feed(_stdin()) if isinstance(target, Blocklist) else target.feed_lines(_stdin())
+        return True
+    if "-" in (args.access_log, *args.more_logs):
+        raise ValueError("- stands for one log from stdin, and cannot be read together with files")
+    logs = LogFiles([args.access_log, *args.more_logs])
+    target.feed_events(logs.events(analyzer.parser))
+    for problem in logs.problems:
+        print(printable(f"warning: {problem}"), file=sys.stderr)
+    return not logs.problems
+
+
 def _cmd_logs(args) -> int:
+    if args.follow and args.more_logs:
+        raise ValueError("--follow watches one log")
     if args.follow:
         return _cmd_follow(args)
     _notifier(args)             # an option that would do nothing is an error
     options = _log_options(args)
     analyzer = LogAnalyzer(**options)
-    if args.access_log == "-":
-        src = _stdin()
-    else:
-        src = open(args.access_log, encoding="utf-8", errors="replace")
-    try:
-        analyzer.feed_lines(src)
-    finally:
-        if src is not sys.stdin:
-            src.close()
+    complete = _read_logs(args, analyzer, analyzer)
     if analyzer.unparsed_lines:
         print(f"warning: {analyzer.unparsed_lines} line(s) in an unknown format were not analysed",
               file=sys.stderr)
@@ -203,6 +212,8 @@ def _cmd_logs(args) -> int:
             print(printable(f"  {ip:<40} {hits}"))
     if analyzer.unparsed_lines and not analyzer.parsed_lines:
         return 2                # nothing was analysed, so this is not a clean log
+    if not complete:
+        return 2
     return 1 if findings else 0
 
 
@@ -220,11 +231,7 @@ def _cmd_block(args) -> int:
     if session:                                 # whoever runs this over SSH must not lock themselves out
         allow.append(session[0].split("%")[0])
     blocklist = Blocklist(args.strikes, args.share, args.within, args.longest, allow, args.trusted_proxy or [])
-    if args.access_log == "-":
-        blocklist.feed(_stdin())
-    else:
-        with open(args.access_log, encoding="utf-8", errors="replace") as log:
-            blocklist.feed(log)
+    complete = _read_logs(args, blocklist, blocklist.analyzer)
     entries = blocklist.entries()
     for held in blocklist.held():
         print(f"note: {held.address} left out: {held.reason}", file=sys.stderr)
@@ -238,6 +245,8 @@ def _cmd_block(args) -> int:
         print(json.dumps([{**e._asdict(), "address": str(e.address)} for e in entries], indent=2))
     else:
         print(render(entries, args.format, args.ports), end="")
+    if not complete:
+        return 2
     return 1 if entries else 0
 
 
@@ -359,7 +368,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     pl = sub.add_parser("logs", parents=[common, scoring, ignoring], help="analyze a web access log (Common, Combined, JSON, IIS or AWS load balancer)")
-    pl.add_argument("access_log", help="path to access log, or - for stdin")
+    pl.add_argument("access_log", help="path to access log, also rotated and compressed, or - for stdin")
+    pl.add_argument("more_logs", nargs="*", metavar="more", help="further logs; they are read together, in order of time")
     pl.add_argument("--follow", action="store_true",
                     help="keep reading and report findings as they happen (with --json, one object per line)")
     pl.add_argument("--burst-window", type=int, default=60)
@@ -383,7 +393,8 @@ def build_parser() -> argparse.ArgumentParser:
     pl.set_defaults(func=_cmd_logs)
 
     pb = sub.add_parser("block", help="list addresses to block, worked out from an access log (applies nothing)")
-    pb.add_argument("access_log", help="path to access log, or - for stdin")
+    pb.add_argument("access_log", help="path to access log, also rotated and compressed, or - for stdin")
+    pb.add_argument("more_logs", nargs="*", metavar="more", help="further logs; they are read together, in order of time")
     pb.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit JSON")
     pb.add_argument("--format", choices=FORMATS, default="list", help="what to print (default list)")
     pb.add_argument("--strikes", type=int, default=3, metavar="N", help="attacks that list an address (default 3)")

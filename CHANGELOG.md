@@ -15,6 +15,9 @@
   once a minute. Counts and kinds of attack are sent, addresses only with `--notify-addresses`, and nothing from the log's text.
 - Logs joined out of order, such as `cat access.log access.log.1 | sentineld logs -`, no longer make requests of different
   hours or days look like a burst or like password guessing.
+- `logs` and `block` read several logs as one, in the order of time, also rotated and compressed ones (gzip, bzip2, xz):
+  `sentineld logs access.log*`. What a damaged or endless file left out is reported, with exit code 2. In Python: `LogFiles`.
+- `block` no longer warns about the unused end of a log that IIS is still writing.
 
 ## 1.4.0
 
