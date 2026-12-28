@@ -257,6 +257,37 @@ and with 1.3.0 (`a4a6aa3`), values per second on the bundled holdout rose 2.9 an
 HttpParams values 3.4 and 2.0 times, and on Turkish tutorial paragraphs 2.7 and 1.6 times
 (processor time, median of 24 alternating rounds).
 
+### SQL and NoSQL, after 1.4.0
+
+The public lists are PayloadsAllTheThings (`22a2a5f0`) and SecLists (`19ed1ea6`), both under the MIT licence: every file under `SQL Injection/Intruder` and
+`Fuzzing/Databases` except `NoSQL.txt` (its own row, with `NoSQL Injection/Intruder`) and `OracleDB-SID.txt` (names, no attacks).
+Each distinct line is one value, and an even first byte of its SHA-256 puts it into the half that was read, an odd one into
+the unseen half. No value of either list is in this repository. The CRS and Nuclei halves are those of the sections about
+them. The signatures were finished first, then every unseen set was scored once with 1.4.0 and once with the change.
+
+| Set | n | found, 1.4.0 → after |
+|---|---:|---:|
+| HttpParams SQLi | 10852 | 95.7% → **99.4%** |
+| Public lists, SQL, unseen half | 955 | 79.0% → **85.9%** |
+| Public lists, SQL, half that was read | 961 | 80.4% → 86.9% |
+| Public lists, NoSQL, unseen half | 19 | 78.9% → 84.2% |
+| CRS tests, SQL injection, unseen half | 440 | 31.1% → 35.9% |
+| CRS tests, SQL injection, half that was read | 473 | 35.5% → 42.5% |
+| Nuclei `sqli`, unseen half, log | 244 | 21.7% → 23.0% |
+| Nuclei `sqli`, unseen half, request | 244 | 48.4% → 50.0% |
+| Bundled corpus, holdout | 124 | 96.0% → 96.0% |
+
+False positives did not change on any benign set: none in the 19,304 HttpParams values and 1 of 103 in the bundled holdout.
+In 5,000 paragraphs each, drawn anew, there were 64 in the Turkish JavaScript tutorial, 3 in You Don't Know JS, 22 in
+java-design-patterns and 12 in php/doc-tr, before and after. These four texts were also used to narrow the signatures.
+
+HttpParams consists largely of the output of one tool, and part of the public lists comes from the same tool, so its row
+is less independent than it was. Nuclei gains little: most of the templates that are still missed in the half
+that was read send no SQL that this benchmark can see, only a login, a version check or values computed at run time, and
+an access log does not hold request bodies.
+
+Values per second fell by 12 to 21%, depending on the text (processor time, median of 15 alternating rounds).
+
 ## Read these numbers with care
 
 - The same author wrote the bundled corpus and the signatures. The holdout was not
@@ -279,8 +310,9 @@ HttpParams values 3.4 and 2.0 times, and on Turkish tutorial paragraphs 2.7 and 
   `exec`, `run` or similar. `cmd=ls` alone is missed too, because file managers send it. After a word instead of an address, `x&dir`, `x;who`
   and `x;echo abc` are missed, because lists and sentences look identical.
 - **Shell code in documentation**, such as `mkfifo /tmp/a; sh a.sh`, is flagged like an attack.
-- **SQL.** Heavy-query delays other than `generate_series`, and stacked `begin … end`, are
-  missed, as are single probe characters such as `'`.
+- **SQL.** A whole statement as a value (`select * from users`) is not flagged, since people search for such
+  text. `1'` is only `LOW`, since 12' is also a length, and a lone `'` is missed. So are slow queries that join different tables only two at a
+  time, encodings that only one application undoes (`~27~20union`), and words split by characters that a filter removes (`un<>ion`).
 - **Single `../`** outside a parameter, inside a path (`a/../b.php`), or before an image, style or script is missed, as are relative names without `..`
   (`config/database.yml` as a request) and full paths of files whose name says nothing, such as `/home/a/notes.txt`.
 - **Full paths of the visitor's own files** are flagged if they look like settings or logs of a server, such as
