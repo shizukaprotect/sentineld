@@ -1,0 +1,65 @@
+# Runs action.yml from this checkout: once on the project itself, once on a small weak sample.
+name: Action
+on:
+  push:
+    branches: [main]
+    paths: [action.yml, scripts/github_action.py, "sentineld/**", .github/workflows/action.yml]
+  pull_request:
+    paths: [action.yml, scripts/github_action.py, "sentineld/**", .github/workflows/action.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      SAMPLE: "my app; $(exit 3) 'q' & co"      # spaces and shell characters must do no harm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        id: self
+        with:
+          fail-on: MEDIUM
+      - name: Make a weak sample
+        shell: python
+        run: |
+          import os, pathlib
+          folder = pathlib.Path(os.environ["SAMPLE"])
+          folder.mkdir()
+          (folder / "app.py").write_text("eval(input())\n")
+      - uses: ./
+        id: weak
+        continue-on-error: true
+        with:
+          path: ${{ env.SAMPLE }}
+          sarif-file: weak report.sarif
+      - name: Check the results
+        if: always()
+        shell: python
+        env:
+          SELF_FINDINGS: ${{ steps.self.outputs.findings }}
+          SELF_SARIF: ${{ steps.self.outputs.sarif-file }}
+          WEAK_FINDINGS: ${{ steps.weak.outputs.findings }}
+          WEAK_SARIF: ${{ steps.weak.outputs.sarif-file }}
+          WEAK_OUTCOME: ${{ steps.weak.outcome }}
+        run: |
+          import json, os, urllib.parse
+
+          def uris(name):
+              with open(os.environ[name], encoding="utf-8") as fh:
+                  results = json.load(fh)["runs"][0]["results"]
+              return [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in results]
+
+          assert os.environ["SELF_FINDINGS"] == "0" and uris("SELF_SARIF") == []
+          assert os.environ["WEAK_OUTCOME"] == "failure"
+          found = uris("WEAK_SARIF")
+          assert len(found) == int(os.environ["WEAK_FINDINGS"]) >= 1
+          assert {urllib.parse.unquote(u) for u in found} == {os.environ["SAMPLE"] + "/app.py"}
