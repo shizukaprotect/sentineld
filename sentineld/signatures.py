@@ -520,6 +520,21 @@ _LDAP = [
     ("filter_injection",
      re.compile(r"=\w{1,60}\)\s?[&|]\s?\((?:cn|uid|ou|dc|sn|mail|objectclass|samaccountname|userpassword)[~<>]?="),
      Severity.MEDIUM, "LDAP attribute filter appended to a value."),
+    ("filter_injection", re.compile(r"\)!\([\w.-]{1,40}[~<>]?="), Severity.HIGH,
+     "LDAP filter syntax closing one clause and opening another."),
+]
+
+_XPATH = [
+    ("expression_injection",
+     re.compile(r"^[^'\"]{0,300}['\"][\s)\]]*(?:or|and|\|)[\s(]*(?:not\s?\(\s?)?(?:count|name|local-name|string-length|substring|contains|starts-with|doc|doc-available|unparsed-text|position|last|string)"
+                r"\s?\(\s?(?:/|\.\.?/|\*|@|name\s?\(|local-name\s?\(|\)|['\"]https?:|concat\s?\()"
+                r"|['\"]\s?\]\s?\|\s?/{1,2}[\w*@]|\]\|//?[\w*@]|\bdoc(?:-available)?\s?\(\s?(?:concat\s?\(\s?)?['\"](?:https?|file):"
+                r"|\b(?:string-length|substring|count)\s?\(\s?(?:name\s?\(\s?)?/{1,2}[\w*]"),
+     Severity.HIGH, "XPath expression that reads other parts of the document."),
+    ("expression_injection",
+     re.compile(r"\b(?:child|ancestor|descendant|following|preceding|parent|self)(?:-or-self|-sibling)?::(?:node|text|comment)\s?\(\s?\)"
+                r"|\b(?:child|ancestor|descendant|following|preceding|parent)(?:-or-self|-sibling)?::\*|/\*\[\d{1,6}\]/|\]/(?:parent|child|ancestor)::"),
+     Severity.MEDIUM, "XPath axis in a value."),
 ]
 
 # Events that fire without a tag in the value; inside a tag any on...= counts.
@@ -531,10 +546,13 @@ _XSS = [
     ("script_tag",
      re.compile(r"<\s*script(?:\s*/|\s+[\w:-]{1,40}\s*=|[\s>]*\s*[^\s<]{0,60}[(=;{`\[+])|['\">]\s*<\s*script[\s>]"),
      Severity.HIGH, "Inline <script> tag."),
+    ("script_tag",
+     re.compile(r"<\s?script\b[^<>]{1,120}>\s?(?:alert|confirm|prompt|eval)\s?[(`]|<\s?script\b[^<>]{0,120}>[^<]{0,80}?\b(?:onerror|throw)\b|<\s?scr(?:\u0131|i\u0307)pt[\s>/]"),
+     Severity.HIGH, "Inline <script> tag."),
     ("script_tag", re.compile(r"<\s*script[\s>]"), Severity.LOW,
      "Mention of a <script> tag."),
     ("event_handler",
-     re.compile(r"<[a-z!?/][^<>]*[\s/\"'\x00-\x1f]on[a-z]{3,30}\s*="
+     re.compile(r"<[a-z!?/][^<>]*[\s/\"'\x00-\x1f]on[a-z]{3,40}\s*="
                 r"|['\"][\s/]*(?:[a-z-]{1,30}(?:\s?=\s?[^\s\"'<>]{0,40})?\s){0,3}" + _EVENTS + r"\s*=\s*[\"'\w]"
                 r"|(?<![.\w$])" + _EVENTS + r"=[\"']?(?!(?:async\s+)?function\b)[\w.\[\]]{1,60}\s?[(`=]"),
      Severity.HIGH, "HTML event-handler attribute carrying script."),
@@ -576,6 +594,34 @@ _XSS = [
     ("dom_proof",
      re.compile(r"\b(?:alert|confirm|prompt)\s?[(`]\s?[`'\"]?document\.(?:cookie|domain)\b"),
      Severity.MEDIUM, "Call that shows the page's cookie or domain."),
+    # The first quote ends an attribute, and the tag around the value with it.
+    ("markup_breakout",
+     re.compile(r"^[^'\"]{0,300}['\"][\s/]{0,3}>[^<>]{0,40}<\s?/?[a-z!][\w:-]{0,30}[\s/>]|^\s?</(?:title|textarea|style|script|noscript|template|xmp|noembed|noframes)\s?>\s?<\s?[a-z]"),
+     Severity.MEDIUM, "Value that closes an attribute and its tag to add markup."),
+    ("js_breakout",
+     re.compile(r"^(?:[^'\"]{0,300}['\"]|[^`]{0,300}`)[\s)\]};]{0,8}[-+*/,;|&^%?:\s})]\s?(?:(?:window|self|top)[.\[]['\"]?)?(?:alert|confirm|prompt)\s?[(`][^\r\n]{0,120}[)`]\s?[-+*/,;|&^%?:}\s]{0,4}(?:['\"`({\[]|//|<!--|$)"
+                r"|^\s?[)\]};]{1,6}\s?(?:alert|confirm|prompt|eval|fetch|import)\s?[(`][^\r\n]{0,120}[)`]\s?[;}]{0,3}\s?(?://|<!--|[({\[]\s?['\"]?$)"
+                r"|(?:^|=)\s?`?\$\{\s?(?:alert|confirm|prompt|eval|fetch|import)\s?[(`]"),
+     Severity.HIGH, "Value closes a script string and calls a function."),
+    ("indirect_call",
+     re.compile(r"\b(?P<v>[a-z_]\w{0,9})\s?=\s?(?:alert|confirm|prompt|eval)\s?[;,][^\r\n]{0,100}?\b(?P=v)\s?\("
+                r"|\[\s?['\"][^'\"\]\\]{0,12}\\[0-7]{2,3}[^'\"\]]{0,60}['\"]\s?\]"
+                r"|\b(?:window|self|top|parent|globalthis|frames|this|document)\s?\[\s?['\"]\w{1,12}['\"]\s?\+?\s?['\"]\w{1,12}['\"]\s?\]"
+                r"|\[\]\s?\[\s?['\"`]\w{1,20}['\"`]\s?\]\s?[\[.(]|\[\s?['\"`]constructor['\"`]\s?\]\s?[(\[]"
+                r"|\[\s?\d?\s?\]\.(?:find|findindex|map|some|every|filter|foreach|reduce|sort)\s?\(\s?(?:alert|confirm|prompt|eval)\s?\)"
+                r"|(?<![`\w.])(?:function|settimeout|setinterval)`[^`\s][^`]{0,200}``?(?:$|[;,)`'\"])|\breflect\.(?:apply|construct)\s?\(\s?(?:alert|confirm|prompt|eval|function)\b"),
+     Severity.HIGH, "Function reached by an indirect spelling to dodge a filter."),
+    ("data_theft",
+     re.compile(r"\b(?:fetch|sendbeacon|open|get|post|ajax)\s?\([^;<>\r\n]{0,200}\b(?:document\.cookie|localstorage\b|sessionstorage\b)"
+                r"|(?:\.src|\blocation(?:\.href)?|\.action)\s?=\s?['\"`][^;<>\r\n]{0,200}\bdocument\.cookie"
+                r"|\binnerhtml\s?=\s?(?:location\.(?:hash|search|href)|document\.(?:url|referrer|location))\b"
+                r"|(?:^|[;=])\s?location(?:\.href)?\s?=\s?(?:name\s?(?:$|[;&)])|location\.(?:hash|search)|['\"`]\s?javascript:)"),
+     Severity.HIGH, "Script that sends the cookie away or runs text from the address."),
+    ("html_injection",
+     re.compile(r"\bdatasrc\s?=\s?['\"]?\#|<\s?\?import\b|\btext/x-scriptlet\b|\blivescript:|<\s?html\s[^<>]{0,60}xmlns:xss\b|<\s?(?:\w{1,8}:)?vmlframe\b"
+                r"|<\s?(?:bgsound|i?layer|applet)\s[^<>]{0,80}(?:src|code|archive)\s?=|<\s?link\b[^<>]{0,120}\bhref\s?=\s?['\"]?(?:https?:)?//"
+                r"|<[^<>]{1,200}\sformaction\s?=|\bimport\s?\(?\s?['\"`](?:https?:)?//|\$\.getscript\s?\(|\[(?:color|size|font|img|url)\b[^\]]{0,80}\b(?:expression\s?\(|javascript:)"),
+     Severity.MEDIUM, "Markup or script that loads something from another site."),
 ]
 
 _CMD_PATH = r"(?:/(?:usr/)?(?:local/)?s?bin/)"
@@ -850,6 +896,17 @@ _XXE = [
      "XML external entity or XInclude."),
     ("internal_subset", re.compile(r"<!doctype\s+[^<>\[]{1,200}\["), Severity.MEDIUM,
      "XML document defining its own DTD."),
+    ("external_entity",
+     re.compile(r"\bxmlns:\w{1,20}\s?=\s?['\"]\s?https?://www\.w3\.org/2001/xinclude"), Severity.HIGH,
+     "XML external entity or XInclude."),
+    ("stylesheet_injection",
+     re.compile(r"<xsl:[a-z-]{2,30}\s[^<>]{0,200}(?:\b(?:document|unparsed-text|doc)\s?\(\s?['\"](?:/|\.\./|\w{2,8}:)|\bsystem-property\s?\(|\bphp:function(?:string)?\s?\()"
+                r"|<xsl:(?:include|import|result-document)\s[^<>]{0,80}href\s?=\s?['\"](?:\w{2,8}:|/)|<(?:msxsl|xalan|lxslt):(?:script|component)\b"
+                r"|\bxmlns:\w{1,20}\s?=\s?['\"](?:https?://php\.net/xsl|https?://xml\.apache\.org/(?:xalan|xslt)/java|java:|https?://exslt\.org/common/document|urn:schemas-microsoft-com:xslt)"),
+     Severity.HIGH, "XSLT stylesheet that reads files or calls functions."),
+    ("stylesheet_injection",
+     re.compile(r"<\?xml-stylesheet\b[^<>]{0,200}\bhref\s?=\s?['\"](?:https?:|//|data:|file:|ftp:)"), Severity.MEDIUM,
+     "XML document asking for a stylesheet from another place."),
 ]
 
 _SSRF = [
@@ -905,6 +962,10 @@ _CRLF = [
      re.compile(r"^\S{0,1000}[ ]?[\r\n]\s*(?:[a-z]{1,4}\d{1,6}\s(?:append|authenticate|copy|create|delete|examine|expunge|fetch|list|login|logout|rename"
                 r"|search|select|status|store|subscribe|uid)\b|(?:dele|retr|uidl)\s\d{1,6}\b|top\s\d{1,6}\s\d{1,6}\b|apop\s\S{1,60}\s[0-9a-f]{32}\b)"),
      Severity.MEDIUM, "Line break followed by an IMAP or POP3 command."),
+    # No page has a line break in its address, so any header after one is telling there.
+    ("header_injection",
+     re.compile(r"^/[^?\s]{0,500}[\r\n]\s?[a-z][\w-]{2,40}\s?:\s?\S|^\S{0,300}\\r\\n\s?(?:set-cookie|location|content-(?:type|length)|x-[\w-]{1,40})\s?:"),
+     Severity.MEDIUM, "Line break followed by an HTTP header (response splitting)."),
 ]
 
 def _base64_of(*names: str):
@@ -959,6 +1020,7 @@ _CLASSES: List[Tuple[str, list]] = [
     ("sqli", _SQLI),
     ("nosql", _NOSQL),
     ("ldap", _LDAP),
+    ("xpath", _XPATH),
     ("xss", _XSS),
     ("cmdi", _CMDI),
     ("traversal", _TRAVERSAL),
@@ -1002,17 +1064,23 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "sql_comment_terminator": [("--~ #",)],
     "operator_injection": [("$", ": ["), ("$", ":")],
     "js_injection": [("' \"", "; || &&", "return =")],
-    "filter_injection": [("= | & !", ")( )~( (| (& (~| (~&"), ("=", ")& )| )~& )~|")],
-    "script_tag": [("<", "script"), ("<", "script"), (":script adw-",)],
+    "filter_injection": [("= | & !", ")( )~( (| (& (~| (~&"), ("=", ")& )| )~& )~|"), (")!(", "=")],
+    "expression_injection": [("count name string substring contains starts-with doc unparsed-text position last | string-length", "( /"),
+                             (":: /*[",)],
+    "script_tag": [("<", "script"), ("<", "script scr\u0131pt scri\u0307pt"), ("<", "script"), (":script adw-",)],
     "event_handler": [("=", "on")],
     "js_uri": [(":", "= url( data", "pt: pt~: p~t: p~t~: data"), (":", "pt: pt~: p~t: p~t~:")],
     "svg_vector": [("<", "=", "svg")],
     "img_onerror": [("<", "=", "onerror")],
     "html_injection": [("iframe style object embed applet", "srcdoc expression binding behavio data"),
-                       ("<", "meta base style")],
+                       ("<", "meta base style"),
+                       ("datasrc ?import text/x-scriptlet livescript: xmlns:xss vmlframe bgsound layer applet link formaction import $.getscript [",)],
     "indirect_call": [("` [", "call apply [] window self top parent globalthis frames"),
-                      ("settimeout setinterval document. window.",)],
-    "js_breakout": [("( `", "' \" eval", "alert confirm prompt eval fetch import print")],
+                      ("settimeout setinterval document. window.",), ("( [ `", "alert confirm prompt eval [ function settimeout setinterval")],
+    "js_breakout": [("( `", "' \" eval", "alert confirm prompt eval fetch import print"), ("( `", "alert confirm prompt eval fetch import")],
+    "markup_breakout": [("<", ">", "' \" </")],
+    "data_theft": [("document.cookie localstorage sessionstorage innerhtml location",)],
+    "stylesheet_injection": [("<xsl: <msxsl: <xalan: <lxslt: xmlns:",), ("<?xml-stylesheet",)],
     "shell_metachars": [("; | & =` =~`",)],
     "newline_command": [("LF CR",)],
     "command_substitution": [("$( `",), (), ("$( `", "id whoami uname ifconfig")],
@@ -1042,7 +1110,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
         ("ssh2.",)],
     "template_expr": [("{ <% @( <# ?new() #set .__ #_memberaccess t(java.",), ("@{",), ("@{", "["), ("{{", "}}"), ("${", "}"), ("<%=", "%>")],
     "jndi_lookup": [("${ jndi:",)],
-    "external_entity": [("<!entity <xi:include <!doctype",)],
+    "external_entity": [("<!entity <xi:include <!doctype",), ("xmlns:",)],
     "internal_subset": [("[", "<!doctype")],
     "cloud_metadata": [("169.254.169.254 metadata.google.internal 100.100.100.200 2852039166 0xa9 0251. [fd00: [::ffff: 192.0.0.192",)],
     "obfuscated_address": [("://",),
@@ -1051,7 +1119,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "internal_name": [("://host.docker ://kubernetes.",),
         ("docker.internal kubernetes.default localdomain lvh.me localtest.me vcap.me",)],
     "internal_address": [("://",)],
-    "header_injection": [("LF CR",)],
+    "header_injection": [("LF CR",), ("LF CR \\r\\n",)],
     "protocol_injection": [("LF CR",),
         ("LF CR",)],
     "php_object": [("o:", ":{")],

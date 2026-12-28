@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- More script injection: leaving an attribute or a tag (`"><b>`), strings closed with `}` or a backtick, functions reached by an indirect
+  spelling, and scripts that send away the cookie. New techniques: `markup_breakout`, `data_theft`.
+- XInclude under any prefix and XSLT stylesheets that read files or call functions (`stylesheet_injection`), and a new class `xpath`.
+- A header after a line break in the path, or after a written-out `\r\n`, and one more form of LDAP filters.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new
