@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, Optional
 
-from .live import LiveAnalyzer, _was_replaced
+from .live import LiveAnalyzer, _was_replaced, heading_before, read_written
 
 USUAL_LOGS = (
     "/var/log/nginx/access.log",
@@ -84,14 +84,15 @@ class Traffic:
             if start > 0:
                 self._file.seek(start)
                 self._file.readline()   # most likely cut in half
+                self._live.feed(heading_before(self._file))
                 self._partial = True
-        self._take(self._file.read(_MAX_READ))
+        self._take(read_written(self._file, _MAX_READ))
         if _was_replaced(self.path, self._file):
             fresh = open(self.path, "rb")
-            self._take(self._file.read(_MAX_READ) + (b"\n" if self._rest else b""))
+            self._take(read_written(self._file, _MAX_READ) + (b"\n" if self._rest else b""))
             self._file.close()
             self._file, self._rest = fresh, b""
-            self._take(self._file.read(_MAX_READ))
+            self._take(read_written(self._file, _MAX_READ))
 
     def _take(self, data: bytes) -> None:
         *lines, self._rest = (self._rest + data).split(b"\n")

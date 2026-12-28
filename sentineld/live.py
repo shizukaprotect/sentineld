@@ -18,10 +18,11 @@ import os
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, List, Tuple
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Tuple
 
 from .correlation import CorrelationWatch
 from .log_analyzer import LogAnalyzer
+from .log_formats import is_heading
 
 _MAX_LINE = 1_000_000
 
@@ -60,7 +61,7 @@ class LiveAnalyzer:
     def feed(self, line: str) -> List[Dict[str, Any]]:
         ev = self._analyzer.parse(line)
         if ev is None:
-            self.unparsed_lines += bool(line.strip())
+            self.unparsed_lines += not is_heading(line)
             return []
         self.parsed_lines += 1
         now = ev.time.timestamp() if ev.time else time.time()
@@ -104,14 +105,18 @@ class LiveAnalyzer:
 def follow(path: str, from_start: bool = False, poll: float = 0.5,
            stop: Callable[[], bool] = lambda: False) -> Iterator[str]:
     """Yield lines as they are added to *path*, like ``tail -F``: a file that was
-    rotated or truncated is opened again from its beginning."""
+    rotated or truncated is opened again from its beginning. A log whose columns are
+    named by a heading (IIS) yields that heading first."""
     fh = open(path, "rb")
     try:
         if not from_start:
-            fh.seek(0, os.SEEK_END)
+            _to_end(fh)
+            heading = heading_before(fh)
+            if heading:
+                yield heading
         rest = b""
         while True:
-            chunk = fh.read(65536)
+            chunk = read_written(fh, 65536)
             if chunk:
                 *lines, rest = (rest + chunk).split(b"\n")
                 for line in lines:
@@ -131,6 +136,66 @@ def follow(path: str, from_start: bool = False, poll: float = 0.5,
             time.sleep(poll)
     finally:
         fh.close()
+
+
+# IIS makes a log longer in advance, and fills what is not written yet with NUL bytes. The end of
+# such a file is where the filling starts: whoever waits behind it misses what is written into it.
+
+def read_written(fh: BinaryIO, size: int) -> bytes:
+    """Like ``fh.read(size)``, but stops where the filling starts. Filling with something
+    behind it, as after a crash, is skipped."""
+    start = fh.tell()
+    chunk = fh.read(size)
+    written = chunk.rstrip(b"\0")
+    if len(written) == len(chunk):
+        return chunk
+    if not written:
+        while chunk:
+            behind = chunk.lstrip(b"\0")
+            if behind:
+                fh.seek(-len(behind), os.SEEK_CUR)
+                return read_written(fh, size)
+            chunk = fh.read(65536)
+    fh.seek(start + len(written))
+    return written
+
+
+def _to_end(fh: BinaryIO) -> None:
+    end = fh.seek(0, os.SEEK_END)
+    while end > 0:
+        start = max(0, end - 65536)
+        fh.seek(start)
+        written = fh.read(end - start).rstrip(b"\0")
+        if written:
+            fh.seek(start + len(written))
+            return
+        end = start
+    fh.seek(0)
+
+
+def heading_before(fh: BinaryIO) -> str:
+    """The last ``#Fields:`` line before the current position, or "". Restarting IIS with
+    other columns writes a new one, so it is looked for backwards. The position is kept."""
+    here, mark, found = fh.tell(), b"#Fields:", ""
+    fh.seek(0)
+    if fh.read(1) == b"#":                      # no other log starts like this
+        end = here
+        while end > 0 and not found:
+            start = max(0, end - 65536)
+            fh.seek(start)
+            block = fh.read(min(end - start + len(mark), here - start))     # overlaps: the mark may be cut in two
+            at = len(block)
+            while not found:
+                at = block.rfind(mark, 0, at)
+                if at < 0:
+                    break
+                fh.seek(max(0, start + at - 1))
+                if start + at == 0 or fh.read(1) == b"\n":      # at the start of a line
+                    fh.seek(start + at)
+                    found = fh.readline(_MAX_LINE).decode("utf-8", "replace").rstrip("\r\n")
+            end = start
+    fh.seek(here)
+    return found
 
 
 def _was_replaced(path: str, fh) -> bool:

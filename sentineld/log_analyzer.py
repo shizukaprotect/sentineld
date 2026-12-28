@@ -1,7 +1,7 @@
 """
 Access-log analyzer — find automated reconnaissance and attack traffic in
-web-server logs (Common and Combined format, and JSON as written by Nginx, Caddy,
-Traefik and Cloudflare).
+web-server logs (Common and Combined format, JSON as written by Nginx, Caddy, Traefik
+and Cloudflare, IIS, and AWS load balancers).
 
 It flags five things, and whatever rules of your own you add:
 
@@ -26,11 +26,14 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Iterable, List, Optional, Sequence, Set, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
 
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList
-from .log_formats import Network, client_address, parse_json, parse_networks, parse_time, split_request
+from .log_formats import (
+    Network, W3CReader, client_address, is_heading, parse_balancer, parse_json, parse_networks, parse_time,
+    split_balancer_request, split_request,
+)
 from .logins import LoginWatch
 from .scoring import DEFAULT_SENSITIVITY, check_settings, score_findings
 from .sigma import Rule
@@ -89,6 +92,7 @@ class LogEvent:
     referer: str = ""
     ua: Optional[str] = ""   # None: the log format does not record user-agents
     raw: str = ""
+    challenge: bool = False  # a 401 that asks for credentials; none were refused
 
 
 @dataclass
@@ -105,8 +109,12 @@ def _unescape(value: str) -> str:
     return _LOG_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], value)
 
 
-def parse_line(line: str, trusted_proxies: Sequence[Network] = ()) -> Optional[LogEvent]:
-    """Parse one Combined, Common or JSON log line into a :class:`LogEvent`, or None.
+def parse_line(line: str, trusted_proxies: Sequence[Network] = (), w3c: Optional[W3CReader] = None) -> Optional[LogEvent]:
+    """Parse one Combined, Common, JSON, IIS or AWS load balancer line into a
+    :class:`LogEvent`, or None.
+
+    IIS names its columns in a ``#Fields:`` line. Pass the same *w3c* for every line of a
+    log to have that respected; without it, only the default columns are read.
 
     A malformed request line (e.g. a TLS handshake sent to an HTTP port) still
     yields an event, with an empty ``method`` and the raw text as ``path``.
@@ -114,34 +122,45 @@ def parse_line(line: str, trusted_proxies: Sequence[Network] = ()) -> Optional[L
     If the line was logged for one of *trusted_proxies* and holds an
     X-Forwarded-For header, ``ip`` is the address that reached the proxy.
     """
-    text = line.strip()
+    text = line.strip().strip("\0")
+    w3c = w3c or W3CReader()
+    if is_heading(text):
+        w3c.heading(text)
+        return None
     if text.startswith("{"):
         parts = parse_json(text)
-        if parts is None:
-            return None
-        forwarded = parts.pop("forwarded")
-        event = LogEvent(raw=line.rstrip("\n"), **parts)
+    elif w3c.reads(text):
+        parts = w3c.parse(text)
     else:
-        m = _COMBINED.match(text)
-        if not m:
-            return None
-        method, path = split_request(_unescape(m["request"]))
-        event = LogEvent(
-            ip=m["ip"],
-            time=parse_time(m["time"]),
-            method=method,
-            path=path,
-            status=int(m["status"]),
-            size=int(m["size"]) if m["size"].isdecimal() else 0,
-            referer=_unescape(m["referer"] or ""),
-            ua=None if m["ua"] is None else _unescape(m["ua"]),
-            raw=line.rstrip("\n"),
-        )
-        tail = _FORWARDED.match(text, m.end()) if trusted_proxies and m["ua"] is not None else None
-        forwarded = tail[1] if tail else ""
+        parts = _parse_balancer(text) or _parse_combined(text, bool(trusted_proxies))
+    if parts is None:
+        return None
+    forwarded = parts.pop("forwarded", "")
+    event = LogEvent(raw=line.rstrip("\n"), **parts)
     if trusted_proxies and forwarded:
         event.ip = client_address(event.ip, forwarded, trusted_proxies)
     return event
+
+
+def _parse_combined(text: str, behind_proxy: bool) -> Optional[Dict[str, Any]]:
+    m = _COMBINED.match(text)
+    if not m:
+        return None
+    method, path = split_request(_unescape(m["request"]))
+    tail = _FORWARDED.match(text, m.end()) if behind_proxy and m["ua"] is not None else None
+    return {
+        "ip": m["ip"], "time": parse_time(m["time"]), "method": method, "path": path, "status": int(m["status"]),
+        "size": int(m["size"]) if m["size"].isdecimal() else 0, "referer": _unescape(m["referer"] or ""),
+        "ua": None if m["ua"] is None else _unescape(m["ua"]), "forwarded": tail[1] if tail else "",
+    }
+
+
+def _parse_balancer(text: str) -> Optional[Dict[str, Any]]:
+    parts = parse_balancer(text)
+    if parts is not None:
+        parts["method"], parts["path"] = split_balancer_request(_unescape(parts.pop("request")))
+        parts["ua"] = None if parts["ua"] is None else _unescape(parts["ua"])
+    return parts
 
 
 class LogAnalyzer:
@@ -187,6 +206,7 @@ class LogAnalyzer:
         self.correlations = CorrelationWatch(correlations)
         self._ignore = ignore
         self._proxies = parse_networks(trusted_proxies)
+        self._w3c = W3CReader()
         self._logins = LoginWatch(login_window_seconds, login_failures)
         self._state: dict[str, _IpState] = defaultdict(_IpState)
         self._emitted_burst: set[str] = set()
@@ -197,7 +217,7 @@ class LogAnalyzer:
     # -- ingestion --------------------------------------------------------- #
 
     def parse(self, line: str) -> Optional[LogEvent]:
-        return parse_line(line, self._proxies)
+        return parse_line(line, self._proxies, self._w3c)
 
     def feed_lines(self, lines: Iterable[str]) -> List[Finding]:
         new: List[Finding] = []
@@ -206,7 +226,7 @@ class LogAnalyzer:
             if ev is not None:
                 self.parsed_lines += 1
                 new += self.feed_event(ev)
-            elif line.strip():
+            elif not is_heading(line):
                 self.unparsed_lines += 1
         return new
 
@@ -309,6 +329,8 @@ class LogAnalyzer:
                            f"{self.burst_window}s — burst scanning.")]
 
     def _check_logins(self, ev: LogEvent) -> List[Finding]:
+        if ev.challenge:
+            return []
         tries, addresses = self._logins.feed(ev.ip, ev.time, ev.method, ev.path, ev.status)
         hours, new = f"{self._logins.window / 3600:g} h", []
         if tries:

@@ -1,6 +1,7 @@
 """
 Reading what the Common/Combined pattern in :mod:`~sentineld.log_analyzer` does not
-cover: JSON access logs, times in several notations, and client addresses behind proxies.
+cover: JSON access logs, IIS and AWS load balancers, times in several notations, and
+client addresses behind proxies.
 """
 
 from __future__ import annotations
@@ -204,3 +205,120 @@ def parse_json(line: str) -> Optional[Dict[str, Any]]:
         "status": status, "size": _number(first(_SIZE)) or 0, "referer": _text(first(_REFERER)),
         "ua": None if agent is None else _text(agent), "forwarded": _text(first(_FORWARDED)),
     }
+
+
+# --------------------------------------------------------------------------- #
+# IIS (W3C extended log format)
+# --------------------------------------------------------------------------- #
+
+_DIRECTIVE = re.compile(r"#(Software|Version|Date|Start-Date|End-Date|Remark|Fields):", re.IGNORECASE)
+_DAY = re.compile(r"\d{4}-\d\d-\d\d[ \t]")
+
+# The columns IIS writes unless told otherwise, with and without the referrer (before IIS 8).
+# For lines that come without their heading, as from a pipe that was opened too late.
+_IIS = "date time sip csmethod csuristem csuriquery sport csusername cip csuseragent csreferer scstatus scsubstatus scwin32status timetaken"
+_IIS_COLUMNS = {len(names): names for names in (tuple(_IIS.split()), tuple(_IIS.replace(" csreferer", "").split()))}
+
+# Windows sign-in takes several requests, and IIS logs the first ones as refused although nobody
+# gave a wrong password: 401.2 asks for credentials, this Win32 code asks for the next step.
+_NO_CREDENTIALS = "2148074254"
+
+
+def is_heading(line: str) -> bool:
+    """Whether a line describes the log instead of a request, or holds nothing. IIS fills
+    the unused end of a file that it is still writing with NUL bytes."""
+    text = line.strip().strip("\0")
+    return not text or _DIRECTIVE.match(text) is not None
+
+
+class W3CReader:
+    """IIS names its columns in a ``#Fields:`` line, so reading a line takes what came before it."""
+
+    def __init__(self) -> None:
+        self._columns: Tuple[str, ...] = ()
+
+    def reads(self, text: str) -> bool:
+        """Whether a line may be in this format. If so, no other is tried first: IIS writes
+        requests unescaped, and one could be made to look like a line in another format."""
+        return _DAY.match(text) is not None or bool(self._columns) and "date" not in self._columns
+
+    def heading(self, text: str) -> None:
+        if text[:8].lower() == "#fields:":
+            self._columns = tuple(re.sub(r"[\W_]", "", name).lower() for name in text[8:].split())
+
+    def parse(self, text: str) -> Optional[Dict[str, Any]]:
+        """The parts of one line, or None if it does not fit the columns."""
+        # Not split(): a decoded address may hold other kinds of space, which would shift the columns.
+        values = text.split("\t" if "\t" in text else " ")
+        columns = self._columns or _IIS_COLUMNS.get(len(values), ())
+        if len(columns) != len(values):
+            return None
+        row = dict(zip(columns, values))
+        ip, target, status = _bare(row.get("cip", "")), _w3c_target(row), row.get("scstatus", "")
+        if ip in ("", "-") or target is None or not re.match(r"\d{3}$", status, re.ASCII):
+            return None
+        if not self._columns and _address(ip) is None:                      # a guess at the columns
+            return None
+        return {
+            "ip": ip, "time": parse_time(f"{row.get('date')} {row.get('time')}"),
+            # "-" as the method: the log does not record it, which says nothing about the request.
+            "method": _w3c_text(row, "csmethod") if "csmethod" in row else "-", "path": target,
+            "status": int(status), "size": _number(row.get("scbytes")) or 0, "referer": _w3c_text(row, "csreferer"),
+            "ua": (_w3c_text(row, "csuseragent") or "-") if "csuseragent" in row else None,
+            "forwarded": _w3c_text(row, "csxforwardedfor") or _w3c_text(row, "xforwardedfor"),
+            "challenge": _is_challenge(row),
+        }
+
+
+def _w3c_text(row: Dict[str, str], name: str) -> str:
+    value = row.get(name, "-")
+    return "" if value == "-" else value.replace("+", " ")                  # a space is written as "+"
+
+
+def _is_challenge(row: Dict[str, str]) -> bool:
+    return row["scstatus"] == "401" and (row.get("scsubstatus") == "2" or row.get("scwin32status") == _NO_CREDENTIALS)
+
+
+def _w3c_target(row: Dict[str, str]) -> Optional[str]:
+    stem, query = row.get("csuristem"), row.get("csuriquery", "-")
+    if stem is None:
+        return row.get("csuri")
+    stem = stem.replace("+", " ").replace("?", "%3F")                       # logged decoded
+    return stem if query in ("", "-") else f"{stem}?{query}"
+
+
+# --------------------------------------------------------------------------- #
+# AWS load balancers
+# --------------------------------------------------------------------------- #
+
+# Application Load Balancer, or Classic if the line does not start with a type:
+# type time name client:port target:port three-durations status target-status received sent "request" "agent" ...
+_BALANCER = re.compile(
+    r"(?:[a-z0-9]{1,20} )?(?P<time>\d{4}-\d\d-\d\dT[\d:.]+Z) \S+ (?P<client>\S+) \S+ (?:-|-?[\d.]+) (?:-|-?[\d.]+) (?:-|-?[\d.]+) "
+    r"(?P<status>\d{3}) \S+ \S+ (?P<size>\d+) (?=\")")
+_QUOTED = re.compile(r'"(?P<request>(?:[^"\\]|\\.)*)"(?: "(?P<ua>(?:[^"\\]|\\.)*)"(?= |$)|$)')
+# A stray quote or backslash from the client must not make the line unreadable.
+_QUOTED_LOOSELY = re.compile(r'"(?P<request>.*?)" "(?P<ua>.*?)"(?: |$)')
+
+
+def parse_balancer(text: str) -> Optional[Dict[str, Any]]:
+    """The parts of one line of an AWS load balancer; request and agent as logged."""
+    head = _BALANCER.match(text)
+    m = head and (_QUOTED.match(text, head.end()) or _QUOTED_LOOSELY.match(text, head.end()))
+    if not head or not m:
+        return None
+    client = head["client"]
+    ip = _bare(client) if client.startswith("[") else client.rpartition(":")[0]
+    if _address(ip) is None:
+        return None
+    return {"ip": ip, "time": parse_time(head["time"]), "status": int(head["status"]), "size": int(head["size"]),
+            "request": m["request"], "ua": m["ua"]}
+
+
+def split_balancer_request(request: str) -> Tuple[str, str]:
+    """(method, target). The balancer logs whole addresses, and "-" for a method it could not read."""
+    if request.startswith("- "):
+        return "", "-"
+    method, target = split_request(request)
+    target = re.sub(r"^[A-Za-z]+://[^/?#]*", "", target) if method else target
+    return method, target or "/"

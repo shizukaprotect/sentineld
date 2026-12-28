@@ -121,8 +121,13 @@ stays bounded: the 20,000 most recent addresses are remembered, an address start
 and the same technique from the same address is repeated at most every 5 minutes. In Python, use `LiveAnalyzer` and
 `follow` from `sentineld.live`.
 
-Common, Combined and JSON lines are read, the last as written by Nginx (`escape=json`), Caddy, Traefik and Cloudflare
-Logpush.
+These formats are recognised by themselves:
+
+- **Common and Combined:** Apache, Nginx and most others.
+- **JSON:** Nginx (`escape=json`), Caddy, Traefik and Cloudflare Logpush.
+- **IIS** (W3C), with the columns named in its `#Fields:` line. It needs `c-ip`, `cs-uri-stem` and `sc-status`, which are
+  on by default. IIS starts a file with a new name every day, and `--follow` stays with the one you gave it.
+- **AWS Application and Classic Load Balancer.** AWS stores these compressed: `zcat *.log.gz | sentineld logs -`.
 
 Behind a proxy or CDN, name its addresses with `--trusted-proxy 10.0.0.0/8` (repeatable). The client is then taken from
 `X-Forwarded-For`, if the log holds it: the last address that is not one of yours, since anything further left can be
@@ -266,8 +271,8 @@ There is no production traffic in these numbers. Method, more data and what is m
 - **It misses things and raises false alarms.** A clean report is not proof of safety. Attack code quoted in a tutorial
   looks like an attack.
 - **Values are followed within one file,** and `correlator` matches by type, not by tracing a request.
-- **Logs:** no IIS or AWS load balancer formats. A refused login is recognised by status 401 or 403 (and on WordPress);
-  a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
+- **Logs:** AWS load balancers do not record the referrer. A refused login is recognised by status 401 or 403
+  (and on WordPress); a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
 - **Responses:** only common languages and databases are recognised, and a leak inside a code sample counts as `LOW`.
 - **Advisories** need exact versions and OSV files you provide with `--advisories`.
 - **Skipped:** files over 1 MB and folders such as `node_modules`, `vendor`, `build` and `dist`.
