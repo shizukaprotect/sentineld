@@ -30,6 +30,10 @@
   and more `file:` addresses. New techniques: `server_file`, `windows_file` and `encoded_dot_segment`, all MEDIUM.
 - Remote file inclusion: a parameter such as `template` or `file` that names a script on another server is MEDIUM. `?url=`, `?next=`
   and `?page=` with an ordinary address are left alone.
+- More SQL injection: stacked statements that run a procedure, copy files or change settings, slow queries without a delay function,
+  conditions that compare a function, column or server variable with itself, `is null`, `between`, `in (…)`, `case when 4=4`, arithmetic
+  after a quote (`'-0#`), and more system catalogues. New techniques: `heavy_query`, `quote_operator`; for NoSQL
+  `query_operator` and `server_script`. A number followed by `'` is LOW.
 
 ## 1.4.0
 

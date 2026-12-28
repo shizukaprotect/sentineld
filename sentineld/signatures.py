@@ -433,6 +433,13 @@ class _FilledCommand(_SplitCommand):
 _END = r"\s*(?:$|&[\w.\[\]-]{1,40}=)"
 _NUM = r"[\s('\"!~+-]*\d+['\")\s]*"
 _QUOTED = r"""(?:'[^']{0,40}'|"[^"]{0,40}")"""
+# The first quote in the value closes the string that the application put around it. In
+# ordinary text a word follows an opening quote, so what follows here is telling.
+_BREAK = r"^[^'\"]{0,300}['\"][\s)]*"
+_JOIN = r"(?:(?:x?or|and|having|where)\b|\|\||&&)[\s(]*(?:not\b[\s(]*)?"
+_OPERAND = r"(?:@{0,2}[\w.$`\[\]]{1,60}(?:\s?\([^()]{0,60}\))?|" + _QUOTED + r")"
+_COMMENT = r"(?:--|\#|/\*)"
+_CUT_OFF = _COMMENT + r"[\s+-]*" + _END
 
 _SQLI = [
     ("boolean_tautology",
@@ -448,7 +455,8 @@ _SQLI = [
      Severity.HIGH,
      "Boolean tautology (OR 1=1) — authentication/logic bypass."),
     ("union_select",
-     re.compile(r"\bunion[\s(]+(?:(?:all|distinct)[\s(]+select\b"
+     # MySQL also takes a no-break space, which arrives as a broken character, and 1e0union.
+     re.compile(r"(?:\b|(?<=\d))union[\s(\ufffd]+(?:(?:all|distinct)[\s(\ufffd]+(?:select\b|values\s?\()|values\s?\(\s?(?:['\"]|null\b|\d{1,6}\s?,)|select\ufffd"
                 r"|select\b\s*(?:$|[^\sa-z]|(?:null|all|distinct|char|concat|version|user|database)\b"
                 r"|[\w.`]{1,60}\s*(?:[,(]|from\b)))"),
      Severity.HIGH,
@@ -522,6 +530,73 @@ _SQLI = [
     ("quote_comment",
      re.compile(r"^[^'\"]{0,300}['\"][\s)]*(?:--[\s+-]*|\#|/\*|;\s*(?:--|\#))" + _END), Severity.MEDIUM,
      "Quote followed by a comment terminator (admin'--)."),
+    ("stacked_query",
+     re.compile(r"(?:;|" + _BREAK + r")\s?(?:"
+                r"begin\s(?:\w{1,30}\.\w{1,30}|execute\s+immediate|declare|null\s?;|(?:drop|delete|insert|update|exec)\s)"
+                r"|(?:begin\s)?declare\s+(?:@\w|\w{1,30}\s+(?:var)?char)|(?:set|select)\s+@\w{1,30}\s?:?=|prepare\s+\w{1,30}\s+from\s"
+                r"|set\s+global\s+\w{1,60}\s?=|call\s+\w[\w.]{0,60}\(|copy\s+(?!(?:it|them|this|that|these|those|all|files?)\s)[\w.]{1,60}(?:\s?\([^()]{0,80}\))?\s(?:from|to)\s(?:program\s?['$]|['/])"
+                r"|copy\s?\(\s?select\b|create\s+(?:extension|trigger|role|materialized|temp(?:orary)?)\s|exec(?:ute)?\s+(?:sp_|xp_|master\b)"
+                r"|grant\s+(?:all\s(?:privileges\s)?on\s|(?:connect|resource|dba)\sto\s|(?:select|execute|insert|create)\b[^;]{0,60}\s(?:to|on)\s)"
+                r"|replace\s+into\s+[\w.`]{1,60}\s?(?:\(|values\b|select\b)|merge\s+into\s+[\w.`]{1,60}\s(?:\w{1,20}\s)?using\s[^;]{1,80}?\son\s?\("
+                r"|handler\s+[\w.`]{1,60}\s+open\b|show\s+(?:tables|databases|columns|grants|variables|schemas)\b\s?(?:from\s|like\s|;|--|\#|$)"
+                r"|attach\s+database\s|backup\s+(?:database|log)\s\S{1,60}\sto\s|reconfigure\b\s?(?:with\b|;|--|$)|waitfor\s+(?:delay|time)\b)"),
+     Severity.HIGH,
+     "Stacked statement that runs a procedure, reads files or changes the server."),
+    # Many copies of a table multiplied with each other, or a string of millions of characters.
+    ("heavy_query",
+     re.compile(r"[*)\d]\s?from\s(?P<table>[\w.]{3,60})(?:\sas)?\s\w{1,20}\s?,\s?(?P=table)(?:\sas)?\s\w"
+                r"|\b(?:repeat|rpad|lpad|replicate)\s?\([^()]{0,60}(?:\([^()]{0,60}\)[^()]{0,60})?,\s?\d{6,}\s?[)*/+]"
+                r"|\bcount\s?\(\s?[*\d]\s?\)\s?from(?:\s[\w.]{1,60}(?:\sas)?\s\w{1,20}\s?,){2}|\bconnect\s+by\s+(?:level|rownum)\s?<=?\s?\d{4,}|\bregexp_substring\s?\(\s?(?:repeat|right|left)\s?\("),
+     Severity.HIGH, "Query made slow on purpose, to answer by the time it takes."),
+    ("blind_condition",
+     re.compile(r"(?<![a-z0-9_])" + _JOIN + r"(?P<same>@@?\w{1,40}|\w{2,40}\s?\([^()]{0,40}\)|0x[0-9a-f]{1,20})[\s)]*(?:=|r?like\b|is\b)[\s(]*(?P=same)"
+                r"|" + _BREAK + _JOIN + r"(?P<name>[\w.]{1,40})\s?(?:=|<>|!=)\s?(?P=name)\b"),
+     Severity.HIGH, "Condition that compares something with itself."),
+    ("blind_condition",
+     re.compile(_BREAK + _JOIN + r"(?:" + _OPERAND + r"\s?(?:(?:[<>!=]?=|<>|[<>]|!?~\*?)\s?(?:['\"@(%]|\d{1,12}[\s)]*(?:;|" + _COMMENT + r"|(?:and|or)\b)|(?:any|all|some)\s?\(|\w{1,40}\s?(?:\(|;|" + _COMMENT + r"))"
+                r"|\bis\s(?:not\s)?(?:null|true|false|unknown)\b|\b(?:not)?null\b\s?(?:;|" + _COMMENT + r")"
+                r"|\b(?:not\s)?(?:[ir]?like|regexp|glob|similar\sto|sounds\slike|in)\s?(?:['\"%@]|\(\s?['\"\d(]|\w{1,40}\s?(?:\(|;|" + _COMMENT + r"))"
+                r"|\b(?:not\s)?between\s['\"\w(]{1,20}\s?and\s['\"\w(])"
+                r"|(?:(?:true|false|null|\d{1,12}|\w{1,40}\([^()]{0,60}\))[\s)]*(?:;|" + _CUT_OFF + r")|['\"][\w%]{0,20}['\"]?$))"),
+     Severity.MEDIUM, "Condition added after a quote that closes the string."),
+    # A value that begins with OR, or continues a number with it, and ends in a comment.
+    ("blind_condition",
+     re.compile(r"(?:^|=)[\s)]*\d{0,12}[\s)]*(?:(?:x?or|and)\s|\|\||&&)[\s(]*(?:not[\s(]+)?" + _OPERAND + r"\s?(?:[<>!=]?=|<>|[<>]|\b(?:r?like|is|in)\b)\s?" + _OPERAND + r"[\s)]*" + _CUT_OFF +
+                r"|(?:^|=)\s?-?\d{1,12}[\s'\"`)]{1,5}(?:as\s\w{1,20}\s)?where\s\d{1,12}\s?[<>=]{1,2}\s?\d"
+                r"|(?:^|=)\s?-?\d{1,12}[\s)]{1,5}or\s(?:true|not false)" + _END),
+     Severity.MEDIUM, "Condition that continues a value of the query, ended by a comment or without any column."),
+    # 7 and length(database())>4
+    ("blind_condition",
+     re.compile(r"(?<![a-z0-9_])(?:x?or|and|\|\||&&)[\s(]+(?:not[\s(]+)?(?:\w{1,30}\s?\(\s?){0,3}(?:(?:database|schema|version|user|current_user|session_user"
+                r"|system_user|db_name|sqlite_version|connection_id|pg_backend_pid|current_database|current_schema)\s?\(\s?\)|@@\w{2,40}|is_(?:srvrole)?member\s?\()"
+                r"[^=<>&]{0,30}?(?:[<>=]|\b(?:r?like|regexp|between)\s|\bin\s?\(|\bis\s(?:not\s)?null\b)"),
+     Severity.MEDIUM, "Condition on the name, user or version of the database."),
+    ("blind_condition",
+     re.compile(r"\bcase\s+when[\s(]+(?:\d{1,10}\s?(?:=|<>|[<>])\s?\d|'[^']{0,20}'\s?=\s?')|(?<![.\w])(?:i?if|elt|nullif|decode)\s?\(\s?\(?\d{1,10}\s?(?:=(?!=)|[<>])\s?\d{1,10}\)?\s?,"),
+     Severity.MEDIUM, "Choice between two values by a condition that is always the same."),
+    # '-' or '=' on its own, x'=0-- and x'-1#
+    ("quote_operator",
+     re.compile(r"^\w{0,20}'\s?\|\|\s?'[^']{0,40}'\s?\|\|\s?'$|^\w{0,20}'\s?(?:[-+^=&*%|<>]{1,2}|r?like|div|mod|or|and)\s?'$|^\w{1,20}\"\s?(?:[-^=&*|<>]{1,2}|r?like|div|mod|or|and)\s?\"$"
+                r"|" + _BREAK + r"(?:(?:[-+^*/%=<>|&]{1,2}|(?:div|mod|r?like|is|collate|sounds\slike)\s|\s)\s?(?:not\s)?[\w.\"`]{1,40}(?:\([^()]{0,40}\))?[\s)]*" + _CUT_OFF +
+                r"|[-+.,|&^*/;\s]{1,3}sleep\(|;\s?select\b)|^[^\s'\"=]{1,100}['\"]\s?;$|(?:^|=)-\d{1,12}['\"]$"),
+     Severity.MEDIUM, "Quote followed by an operator, which turns the text into a calculation."),
+    # 12' may be a length, 1' in a field for numbers is the first thing that every scanner sends.
+    ("quote_operator", re.compile(r"^\d{1,12}'$"), Severity.LOW, "Number followed by a single quote."),
+    ("order_by_probe", re.compile(r"(?:^|=)\s?(?:order|group)\s+by\s+\d{1,5}\s?" + _CUT_OFF), Severity.MEDIUM,
+     "ORDER BY / GROUP BY probe used to count columns."),
+    ("schema_enumeration",
+     re.compile(r"\b(?:from|join)[\s(]+(?:pg_(?:shadow|user|database|tables|roles|authid|class|proc)|sqlite_schema|msysobjects|dba_(?:users|tables)|v\$\w{3,20}"
+                r"|sys\.(?:tables|databases|objects|schemas|columns|sql_logins|user\$)|syscat\.\w|syscolumns|sysusers|syslogins|mysql\.(?:user|db|proc|innodb_)|performance_schema\.)"),
+     Severity.MEDIUM,
+     "Reference to a database system catalogue."),
+    ("sql_functions",
+     re.compile(r"\bchar\s?\(\s?(?:0x)?[0-9a-f]{1,4}\s?\)\s?n?char\s?\(|\bunhex\s?\(\s?['\"][0-9a-f]{4}|\bcast\s?\([\s(]*(?:select|md5|sha1|version|user|database|concat|cha?r|current_\w{1,20})\s?[('\"][^\r\n]{0,120}?\)\s?as\s(?:int|numeric|signed|bigint)"
+                r"|(?:^|[=;'\"(,])\s?select\s(?:md5|sha1|concat(?:_ws)?|cha?r|hex|unhex|group_concat|if|elt)\s?\(\s?['\"\d(@]"
+                r"|\b(?:fn_xe_file_target_read_file|fn_trace_gettable|fn_get_audit_file|sys_context|xmltype)\s?\(\s?(?:['\"]|\()|\bopenrowset\s?\(\s?bulk\b"
+                r"|\bdeclare\s?@\w{1,30}\s?(?:as\s)?n?(?:var)?char\s?\(|\bbackup\s(?:database|log)\s\S{1,60}\sto\sdisks?\s?="
+                r"|(?:^|=)\s?exec(?:ute)?\s(?:sp_|xp_|master\.)|\bexecute\simmediate\s?['\"]|(?:^|=)\d{1,9}\.e\(\w"),
+     Severity.MEDIUM,
+     "SQL expression used to fingerprint or read a database."),
     ("sql_comment_terminator",
      re.compile(r"(?:--\s|#)$|(?:--\s)"), Severity.LOW,
      "SQL comment terminator used to cut off the rest of a query."),
@@ -538,6 +613,15 @@ _NOSQL = [
     ("js_injection",
      re.compile(r"^[^'\"]{0,300}['\"]\s*\)?\s*(?:;\s*return\b|(?:\|\||&&)\s*(?:" + _QUOTED + r"|[\d.]+|this\.\w{1,40})\s*={2,3})"),
      Severity.HIGH, "JavaScript expression breaking out of a $where clause."),
+    ("query_operator",
+     re.compile(r"(?:['\"]|\{\s?)\$(?:elemmatch|func|jsonschema|lookup|graphlookup|unionwith|size|all)['\"]?\s*:|['\"]\$text['\"]\s?:\s?\{"
+                r"|\[\s*\$(?:func|size|all|text|comment|options|jsonschema)\s*\]"),
+     Severity.MEDIUM, "MongoDB query operator in user input."),
+    ("server_script",
+     re.compile(r"\bdo\s?\{[^{}]{0,120}\bnew date\b[^{}]{0,40}\}\s?while\b"
+                r"|^[^'\"]{0,300}['\"][\s)}]*(?:;|\|\||&&)\s?(?:(?:sleep|while|for)\s?\(|this\.\w{1,40}(?:\.\w{1,40}){0,2}\s?(?:\(|\.match|\[))"
+                r"|\bdb\.\w{1,40}\.\w{1,40}\s?\([^\r\n]{0,200}?\)\s?;\s?return\b"),
+     Severity.HIGH, "JavaScript run by the database, often to delay the answer."),
 ]
 
 _LDAP = [
@@ -1132,22 +1216,34 @@ _MULTILINE = {"newline_command", "header_injection", "protocol_injection"}
 # proves from each pattern that it cannot match a text that fails its conditions.
 _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "boolean_tautology": [("or and having || &&", "= < > ' \" like true exists")],
-    "union_select": [("union", "select")],
-    "stacked_query": [("; ' \"", "drop insert update delete create alter truncate exec shutdown declare")],
+    "union_select": [("union", "select values")],
+    "stacked_query": [("; ' \"", "drop insert update delete create alter truncate exec shutdown declare"),
+                      ("; ' \"", "begin declare set select prepare call copy create exec grant into handler show attach backup reconfigure waitfor")],
+    "query_operator": [("$", ": [")],
+    "server_script": [("do ; || &&", "date sleep while for this. db.")],
+    "heavy_query": [("from repeat rpad lpad replicate connect regexp_substring", ", < (")],
+    "quote_operator": [("' \"",), ("'",)],
     "subquery": [("( ;", "select")],
     "sql_functions": [
         ("( waitfor xp_", "sleep benchmark waitfor xp_ load_file extractvalue updatexml randomblob gtid_subset dbms utl ctxsys"
                           " ascii ord hex length mid substr elt make_set"),
         ("( ; @@ analyse", "chr char convert cast analyse @@ select"),
-        ("xp_ sp_ sleep",)],
+        ("xp_ sp_ sleep",),
+        ("( = xp_ sp_ master immediate", "chr char unhex cast select fn_ sys_context xmltype openrowset backup exec e(")],
     "server_functions": [("(", "' \"", "lo_ pg_ dblink sys_ load_extension openrowset opendatasource")],
     "blind_condition": [
         ("' \" iif make_set generate_series", "or and || && iif make_set generate_series", "( like is regexp glob"),
         (":: \u2018 \u2019",),
-        ("' \"", "-> #> @> <@ ? or and")],
-    "schema_enumeration": [("information_schema sqlite_master sys pg_catalog all_ user_ mysql.user rdb$",)],
+        ("' \"", "-> #> @> <@ ? or and"),
+        ("or and having where || &&", "= like is < !", "@ ( 0x ' \""),
+        ("' \"", "or and having where || &&"),
+        ("or and || && where", "= < > like is in or"),
+        ("or and || &&", "( @@", "= < > like regexp between in is"),
+        ("when if( if~( elt( elt~( nullif decode", "= < >")],
+    "schema_enumeration": [("information_schema sqlite_master sys pg_catalog all_ user_ mysql.user rdb$",),
+                           ("from join", "pg_ sqlite_schema msysobjects dba_ v$ sys mysql. performance_schema")],
     "file_write": [("file", "into load")],
-    "order_by_probe": [("by", "order group")],
+    "order_by_probe": [("by", "order group"), ("by", "order group", "-- # /*")],
     "quote_comment": [("' \"", "-- # /*")],
     "sql_comment_terminator": [("--~ #",)],
     "operator_injection": [("$", ": ["), ("$", ":")],
