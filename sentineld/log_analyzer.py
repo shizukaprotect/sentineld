@@ -36,6 +36,7 @@ from .log_formats import (
     split_balancer_request, split_request,
 )
 from .logins import LoginWatch
+from .period import Period
 from .scoring import DEFAULT_SENSITIVITY, check_settings, score_findings
 from .sigma import Rule
 from .signatures import Finding, Severity, scan_payload, scan_target
@@ -169,6 +170,7 @@ class LogAnalyzer:
     Stateful analyzer. Feed it lines (or events); it accumulates per-IP state and
     returns findings. Thresholds are configurable. With *score_threshold*, a request
     whose findings add up to it is reported once more, as ``score/request_score``.
+    Requests outside of *period* are left out, as if they were not in the log.
 
     >>> a = LogAnalyzer()
     >>> findings = a.feed_lines(open("access.log"))
@@ -189,6 +191,7 @@ class LogAnalyzer:
         score_threshold: Optional[int] = None,
         sensitivity: int = DEFAULT_SENSITIVITY,
         ignore: Optional[IgnoreList] = None,
+        period: Optional[Period] = None,
     ):
         if score_threshold is not None:
             check_settings(score_threshold, sensitivity)
@@ -206,6 +209,7 @@ class LogAnalyzer:
         self._rules = tuple(plain)
         self.correlations = CorrelationWatch(correlations)
         self._ignore = ignore
+        self._period = period
         self._proxies = parse_networks(trusted_proxies)
         self._w3c = W3CReader()
         self._logins = LoginWatch(login_window_seconds, login_failures)
@@ -246,6 +250,8 @@ class LogAnalyzer:
         return new
 
     def feed_event(self, ev: LogEvent) -> List[Finding]:
+        if self._period and not self._period.has(ev.time):
+            return []
         new: List[Finding] = []
         st = self._state[ev.ip]
         st.total += 1

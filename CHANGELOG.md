@@ -18,6 +18,8 @@
 - `logs` and `block` read several logs as one, in the order of time, also rotated and compressed ones (gzip, bzip2, xz):
   `sentineld logs access.log*`. What a damaged or endless file left out is reported, with exit code 2. In Python: `LogFiles`.
 - `block` no longer warns about the unused end of a log that IIS is still writing.
+- `logs --since` and `--until` look at a part of a log: `24h`, `7d`, `2026-12-01`, `2026-12-01T14:30+03:00`. In Python:
+  `LogAnalyzer(period=...)`.
 
 ## 1.4.0
 
