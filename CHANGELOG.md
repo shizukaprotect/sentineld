@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new

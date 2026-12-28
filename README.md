@@ -223,6 +223,35 @@ sentineld agents run . --format sarif --output out.sarif # for code scanning
 To live with old findings, put `# sentineld: ignore[RULE]` on a line, or record them with `--write-baseline base.json`
 and pass `--baseline base.json` to see only what is new.
 
+### In GitHub Actions
+
+This repository is also an action. It runs the agents on the checked-out project, writes a job summary and a SARIF file for
+code scanning, and fails from the severity you choose:
+
+```yaml
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write      # to upload the SARIF file
+jobs:
+  sentineld:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shizukaprotect/sentineld@COMMIT      # the full SHA of a commit you have looked at
+        id: sentineld
+        with:
+          fail-on: HIGH                            # or never
+      - uses: github/codeql-action/upload-sarif@v4
+        if: ${{ !cancelled() && steps.sentineld.outputs.sarif-file != '' }}
+        with:
+          sarif_file: ${{ steps.sentineld.outputs.sarif-file }}
+```
+
+The other inputs are `path`, `team` (`security`, `dev` or `all`), `min-severity`, `baseline` and `sarif-file`. A scan that could
+not finish always fails. In a private repository, code scanning may need a paid plan; without the last step you still get the
+summary.
+
 ### The model-backed team
 
 ```sh

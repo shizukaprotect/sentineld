@@ -222,6 +222,34 @@ sentineld agents run . --format sarif --output out.sarif # kod tarama araçları
 Eski bulgularla yaşamak için satıra `# sentineld: ignore[KURAL]` yaz ya da `--write-baseline base.json` ile kaydedip
 `--baseline base.json` ver, yalnızca yenileri görürsün.
 
+### GitHub Actions'ta
+
+Bu depo aynı zamanda bir action. Ajanları projende çalıştırır, iş özetini ve kod taraması için bir SARIF dosyası yazar,
+seçtiğin önem derecesinden itibaren de adımı başarısız sayar:
+
+```yaml
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write      # SARIF dosyasını yüklemek için
+jobs:
+  sentineld:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shizukaprotect/sentineld@COMMIT      # incelediğin bir commit'in tam SHA'sı
+        id: sentineld
+        with:
+          fail-on: HIGH                            # ya da never
+      - uses: github/codeql-action/upload-sarif@v4
+        if: ${{ !cancelled() && steps.sentineld.outputs.sarif-file != '' }}
+        with:
+          sarif_file: ${{ steps.sentineld.outputs.sarif-file }}
+```
+
+Diğer girdiler: `path`, `team` (`security`, `dev` veya `all`), `min-severity`, `baseline` ve `sarif-file`. Yarım kalan tarama her
+zaman başarısız sayılır. Özel depolarda kod taraması ücretli plan isteyebilir; son adım olmadan da özeti görürsün.
+
 ### Model destekli ekip
 
 ```sh
