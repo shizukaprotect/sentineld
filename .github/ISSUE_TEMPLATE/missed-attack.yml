@@ -1,0 +1,44 @@
+name: Missed attack
+description: An attack or a weakness went unnoticed, or was rated too low
+title: "Missed: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove personal data and the names of the sites involved, and use `example.com` for callbacks.
+        Describe an attack that is publicly known. One that nobody has fixed yet belongs with the maker of the affected software.
+        Can someone use the gap to harm sentineld itself, for example to stall it? Then
+        [report it privately](https://github.com/shizukaprotect/sentineld/security/advisories/new).
+  - type: textarea
+    id: input
+    attributes:
+      label: Smallest input that is missed
+      description: The command with the request, log line or code
+      placeholder: sentineld scan GET "/item?id=..."
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: attack
+    attributes:
+      label: What the attack does
+      description: Which software or language it aims at, and how it differs from ordinary text
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result today
+      options:
+        - Nothing is reported
+        - Reported, but too low
+        - Reported as another kind of attack
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of "sentineld --version", or the commit
+    validations:
+      required: true
