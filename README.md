@@ -67,6 +67,16 @@ pip install .              # no other packages needed
 pip install ".[host]"      # optional: psutil, for richer host scans
 ```
 
+Versions after 1.4.0 come with a wheel on the [releases page](https://github.com/shizukaprotect/sentineld/releases). Download it
+together with `SHA256SUMS`, then:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+pip install ./sentineld-*.whl
+```
+
+`python -m sentineld` does the same as `sentineld`, for when the command is not on your `PATH`.
+
 <a id="use"></a>
 
 <img src="docs/assets/readme/h-04.png" width="100%" alt="04 Use">
@@ -236,6 +246,35 @@ sentineld agents run . --format sarif --output out.sarif # for code scanning
 
 To live with old findings, put `# sentineld: ignore[RULE]` on a line, or record them with `--write-baseline base.json`
 and pass `--baseline base.json` to see only what is new.
+
+### In GitHub Actions
+
+This repository is also an action. It runs the agents on the checked-out project, writes a job summary and a SARIF file for
+code scanning, and fails from the severity you choose:
+
+```yaml
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write      # to upload the SARIF file
+jobs:
+  sentineld:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shizukaprotect/sentineld@COMMIT      # the full SHA of a commit you have looked at
+        id: sentineld
+        with:
+          fail-on: HIGH                            # or never
+      - uses: github/codeql-action/upload-sarif@v4
+        if: ${{ !cancelled() && steps.sentineld.outputs.sarif-file != '' }}
+        with:
+          sarif_file: ${{ steps.sentineld.outputs.sarif-file }}
+```
+
+The other inputs are `path`, `team` (`security`, `dev` or `all`), `min-severity`, `baseline` and `sarif-file`. A scan that could
+not finish always fails. In a private repository, code scanning may need a paid plan; without the last step you still get the
+summary.
 
 ### The model-backed team
 

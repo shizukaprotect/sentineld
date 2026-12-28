@@ -1,0 +1,70 @@
+name: sentineld
+description: Scans the checked-out project for weaknesses and leaked secrets, and writes SARIF and a job summary. Runs on the runner only; nothing is uploaded.
+author: shizukaprotect
+branding:
+  icon: eye
+  color: blue
+
+inputs:
+  path:
+    description: Folder to scan, inside the workspace
+    default: .
+  team:
+    description: "Which agents run: security, dev or all"
+    default: security
+  min-severity:
+    description: "Report findings from this severity on: INFO, LOW, MEDIUM, HIGH or CRITICAL"
+    default: MEDIUM
+  fail-on:
+    description: "Fail the step from this severity on, or never. Not below min-severity. A scan that could not finish always fails."
+    default: HIGH
+  baseline:
+    description: Baseline file with findings to leave out, made with "agents run --write-baseline"
+    default: ""
+  sarif-file:
+    description: Where to write the SARIF report. Empty means a file in the runner's temporary folder.
+    default: ""
+
+outputs:
+  findings:
+    description: Number of findings at min-severity and above
+    value: ${{ steps.scan.outputs.findings }}
+  sarif-file:
+    description: The SARIF report. Empty if the scan ended before it was written.
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Look for Python
+      id: find
+      shell: bash
+      run: |
+        for name in python3 python; do
+          # Running it is the test: on Windows, python3 can be a stub that only opens the store.
+          if "$name" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+            echo "python=$name" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        done
+        echo "No Python 3.9 or newer here; setup-python provides one."
+    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+      id: setup
+      if: steps.find.outputs.python == ''
+      with:
+        python-version: "3.13"
+        update-environment: false     # the job keeps the Python it had
+    - name: Scan
+      id: scan
+      shell: bash
+      # Inputs reach the scan through the environment and are never pasted into the script.
+      env:
+        SENTINELD_PYTHON: ${{ steps.find.outputs.python || steps.setup.outputs.python-path }}
+        SENTINELD_PATH: ${{ inputs.path }}
+        SENTINELD_TEAM: ${{ inputs.team }}
+        SENTINELD_MIN_SEVERITY: ${{ inputs.min-severity }}
+        SENTINELD_FAIL_ON: ${{ inputs.fail-on }}
+        SENTINELD_BASELINE: ${{ inputs.baseline }}
+        SENTINELD_SARIF: ${{ inputs.sarif-file }}
+      # -I: neither the scanned project nor PYTHONPATH can slip in a module.
+      run: '"$SENTINELD_PYTHON" -I "$GITHUB_ACTION_PATH/scripts/github_action.py"'
