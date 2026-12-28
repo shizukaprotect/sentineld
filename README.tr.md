@@ -248,7 +248,7 @@ Ayar yapılırken bakılmayan açık veri, `MEDIUM` ve üstü:
 | HttpParams veri seti | Değer | Yakalanan |
 |---|---:|---:|
 | SQL enjeksiyonu | 10.852 | %95,7 |
-| XSS | 532 | %72,9 |
+| XSS | 532 | %74,6 |
 | Komut enjeksiyonu | 89 | %66,3 |
 | Dizin gezme | 290 | %50,7 |
 | Sıradan değerler | 19.304 | 0 yanlış alarm |
