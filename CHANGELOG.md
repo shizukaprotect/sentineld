@@ -9,6 +9,8 @@
 - The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
 - `python -m sentineld` works.
 - Releases get a wheel, an sdist and `SHA256SUMS`.
+- `sentineld.middleware`: watches the requests of a Flask, Django, FastAPI or other WSGI or ASGI app from the inside, form
+  fields and JSON included. It writes to the log or calls a function of yours, and never blocks or changes a request.
 
 ## 1.4.0
 

@@ -186,6 +186,29 @@ Sigma is a shared format for detection rules. sentineld applies those for web se
 correlation rules such as "10 times from one address in 5 minutes" (`event_count`, `value_count`, `temporal`, with `gt` or
 `gte`). No rules are bundled. A rule that an access log cannot answer is skipped, and the reason is printed.
 
+### Inside your Python app
+
+```python
+from sentineld.middleware import ASGIMiddleware, WSGIMiddleware
+
+app.wsgi_app = WSGIMiddleware(app.wsgi_app)              # Flask
+application = WSGIMiddleware(get_wsgi_application())     # Django, in wsgi.py
+app.add_middleware(ASGIMiddleware)                       # FastAPI, Starlette
+```
+
+An access log does not hold form fields and JSON; here they are scanned too. Findings from `MEDIUM` go to the `sentineld` logger,
+or as a dictionary to a function of yours: `WSGIMiddleware(app, on_event=print)`. **It never blocks or changes a request,**
+and there is no option for that.
+
+- The scan runs in a thread of its own, so nobody waits for it, and an error in it does not reach your app. If your server
+  runs no threads, pass `background=False`.
+- An event names the page, the attack and the field, never the value sent, which may be a password. The page's path is
+  included, so a secret link such as `/reset/TOKEN` is too.
+- The first 64 KB of a body are read (`max_body`), as far as your app reads them. Uploaded files are not scanned, only their names.
+- Behind a proxy, pass `trusted_proxies=["10.0.0.0/8"]`, or `["unix"]` if it connects over a Unix socket. `min_severity`,
+  `ignore=IgnoreList([...])` and `score_threshold` work as on the command line.
+- Each request is judged by itself. Bursts and password guessing need the log.
+
 ### Your own traffic, for your eyes only
 
 ```sh
