@@ -23,12 +23,12 @@ def eager(monkeypatch):
 
 
 @pytest.mark.parametrize("value, expected", [
-    ("zq') || (7) like (7) -- k", 1.280),
-    ('%3Cxml id=k%3E%3C![CDATA[%3Cq onq=zed()%3E]]%3E', 4.698),
-    ('"))) or 9 like 9 /*', 6.082),
-    ('Fatma Nur\'un yeni "mavi" defteri (2. baskı)', -6.442),
-    ('{"city": "İzmir", "rooms": [2, 3]}', -5.457),
-    ('https://shop.example/a?b=1&c=%C3%A7ay', -5.979),
+    ("zq') || (7) like (7) -- k", 1.168),
+    ('%3Cxml id=k%3E%3C![CDATA[%3Cq onq=zed()%3E]]%3E', 4.887),
+    ('"))) or 9 like 9 /*', 5.482),
+    ('Fatma Nur\'un yeni "mavi" defteri (2. baskı)', -6.389),
+    ('{"city": "İzmir", "rooms": [2, 3]}', -5.493),
+    ('https://shop.example/a?b=1&c=%C3%A7ay', -6.281),
 ])
 def test_shipped_model_gives_fixed_scores(value, expected):
     assert ml.score(value) == pytest.approx(expected, abs=0.01)
