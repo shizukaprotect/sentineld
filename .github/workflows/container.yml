@@ -1,0 +1,22 @@
+# Builds the container image and tries it. Nothing is published.
+name: Container
+on:
+  push:
+    branches: [main]
+    paths: [Dockerfile, .dockerignore, "sentineld/**", scripts/check-image.sh, .github/workflows/container.yml]
+  pull_request:
+    paths: [Dockerfile, .dockerignore, "sentineld/**", scripts/check-image.sh, .github/workflows/container.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag sentineld .
+      - run: sh scripts/check-image.sh sentineld

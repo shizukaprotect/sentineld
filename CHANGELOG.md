@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new
