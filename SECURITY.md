@@ -28,7 +28,8 @@ sentineld reads input that attackers write, so these matter most:
 - the panel (`sentineld panel`) answering someone who does not have its secret key, or being reachable from
   another machine
 - a secret shown in full where the output should be redacted
-- anything changed, run or sent without the option that allows it (`--apply`, `--run-tests`, `--allow-upload`)
+- anything changed, run or sent without the option that allows it (`--apply`, `--run-tests`, `--allow-upload`,
+  `--notify`), or `--notify` sending more than the README lists, or to another address than the one given
 - `sentineld block` listing an address that a visitor can choose freely, so that someone else gets blocked
 
 ## What does not

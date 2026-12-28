@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `logs --follow --notify URL`: a summary of the alerts for a webhook, as JSON or as text for Slack, Discord or ntfy, at most
+  once a minute. Counts and kinds of attack are sent, addresses only with `--notify-addresses`, and nothing from the log's text.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new

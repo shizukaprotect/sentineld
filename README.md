@@ -19,8 +19,8 @@ requests, in access logs, on your own hosts, on unused ports and in your source 
 only watches.
 
 > **Detection only.** There is no exploit code and no attack traffic in this project. It changes, runs or sends
-> something only when you ask: `--apply` writes fixes, `--run-tests` runs your test suite, and `sentineld dev`
-> sends files to a model API. Use it on systems you own or are authorised to protect.
+> something only when you ask: `--apply` writes fixes, `--run-tests` runs your test suite, `--notify`
+> sends a summary of alerts to your webhook, and `sentineld dev` sends files to a model API. Use it on systems you own or are authorised to protect.
 
 <a id="in-action"></a>
 
@@ -120,6 +120,28 @@ journalctl -fu nginx -o cat | sentineld logs - --follow
 stays bounded: the 20,000 most recent addresses are remembered, an address starts afresh after 30 minutes of silence,
 and the same technique from the same address is repeated at most every 5 minutes. In Python, use `LiveAnalyzer` and
 `follow` from `sentineld.live`.
+
+### Alerts in your chat
+
+```sh
+export HOOK=https://hooks.example.com/...        # whoever has it can write there, so keep it out of the command line
+sentineld logs /var/log/nginx/access.log --follow --min-severity HIGH --notify env:HOOK --notify-format slack
+```
+
+`--notify` sends a summary to a webhook, and nothing is sent without it. `--notify-format` is `json` (default), `slack`,
+`discord` or `ntfy`. `file:PATH` reads the URL from a file. To try it out, pipe
+[`examples/sample_access.log`](examples/sample_access.log) into `sentineld logs - --follow --notify ...`.
+
+**This leaves your machine:** the time span, the number of alerts, their severities, and for up to ten kinds of attack the
+name (such as `sqli/union_select`, or the name of your Sigma rule), the count and the number of addresses.
+`--notify-addresses` adds up to three client addresses per kind, `--notify-name web-1` a name for the server. Paths, parameters,
+user agents and log lines are never sent.
+
+At most one message goes out per minute (`--notify-every`), with everything since the last one. If sending fails, the watch goes on,
+you see a warning, and the alerts go into the next try. If sentineld is killed, those not yet sent are missing from the chat but not
+from its output. The URL must be `https`, except on this machine, and redirects are not followed.
+
+### Log formats
 
 These formats are recognised by themselves:
 
