@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `python -m sentineld` works.
+- Releases get a wheel, an sdist and `SHA256SUMS`.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new
