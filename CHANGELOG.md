@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `CONTRIBUTING.md` and forms for false alarms, missed attacks and bugs.
 - A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
 - The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
 - `python -m sentineld` works.

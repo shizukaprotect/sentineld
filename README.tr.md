@@ -351,6 +351,7 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
 
 - [`CHANGELOG.md`](CHANGELOG.md): değişiklikler, önem dereceleri dahil (İngilizce)
 - [`benchmarks/README.md`](benchmarks/README.md): tespitin nasıl ölçüldüğü ve zayıf yanları (İngilizce)
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): yanlış alarm veya kaçan saldırı bildirmek ya da koda katkı vermek için (İngilizce)
 - [`examples/sample_access.log`](examples/sample_access.log): denemek için örnek log
 
 ```sh

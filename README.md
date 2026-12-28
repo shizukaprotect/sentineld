@@ -353,6 +353,7 @@ There is no production traffic in these numbers. Method, more data and what is m
 
 - [`CHANGELOG.md`](CHANGELOG.md): what changed, including severities
 - [`benchmarks/README.md`](benchmarks/README.md): how detection was measured, and its weak spots
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): report a false alarm or a missed attack, or change the code
 - [`examples/sample_access.log`](examples/sample_access.log): a log to try it on
 
 ```sh
