@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `logs --html report.html` also writes a report in plain words, in English or Turkish (`--lang tr`), as one file that loads
+  nothing and runs no scripts. In Python: `sentineld.html_report.Report`.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new

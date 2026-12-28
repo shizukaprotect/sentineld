@@ -151,6 +151,15 @@ Yerel adresler, vekil sunucuların, SSH ile bağlandığın adres ve `--allow` i
 adres de girmez, çünkü büyük olasılıkla bir vekil sunucu ya da CDN'dir. Dışarıda bırakılanlar nedeniyle birlikte yazılır. Listeyi
 kullanmadan önce oku: tek adres koca bir okul ya da mobil ağ olabilir.
 
+### Başkasına gösterilecek rapor
+
+`--html` ayrıca sade bir dille yazılmış bir rapor çıkarır: hiçbir şey yüklemeyen, betik çalıştırmayan tek bir HTML
+dosyası. Ne denendiğini, kimin ne zaman denediğini, sunucunun ne yanıt verdiğini ve ne yapman gerektiğini anlatır. İçinde ziyaretçilerin adresleri vardır, paylaşırken dikkat et:
+
+```sh
+sentineld logs access.log --html rapor.html --lang tr
+```
+
 ### Kendi Sigma kuralların
 
 ```sh

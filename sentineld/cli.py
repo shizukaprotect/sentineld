@@ -5,6 +5,7 @@ Command-line interface for sentineld.
                    [--sigma RULES] [--score] [--ignore ENTRY]
     sentineld block ACCESS_LOG [--format list|nftables|nginx|apache] [--allow CIDR]
     sentineld panel [--log ACCESS_LOG] [--port N]
+    sentineld logs ACCESS_LOG --html REPORT [--lang en|tr]
     sentineld scan "GET" "/path?x=..." [--body STR] [--score] [--ignore ENTRY]
     sentineld response FILE
     sentineld host [--artifact GLOB ...] [--port N:DESC ...]
@@ -24,19 +25,22 @@ import json
 import os
 import sys
 import time
-from typing import List
+from typing import List, Optional
 
 from .agents.cli import register as register_agents
 from .agents.llm import LLMError
+from .agents.patching import write_output
 from .agents.reporting import printable
 from .sigma import load_rules
 from .scoring import DEFAULT_SENSITIVITY, DEFAULT_THRESHOLD, SENSITIVITIES, score_findings
-from .signatures import Severity, scan_request
+from .signatures import Finding, Severity, scan_request
 from .blocklist import FORMATS, Blocklist, render
 from .log_analyzer import LogAnalyzer
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList, read_entries
 from .host_scan import scan_host
+from .html_report import Report, is_report
+from .report_text import LANGUAGES
 from .live import LiveAnalyzer, follow
 from .net_sentry import NetSentry
 from .responses import scan_response
@@ -123,6 +127,8 @@ def _log_options(args) -> dict:
 
 def _cmd_follow(args) -> int:
     """Report each finding as soon as its line arrives, one per output line."""
+    if args.html is not None:
+        raise ValueError("--html needs a log that ends, and --follow never does")
     options = _log_options(args)
     live = LiveAnalyzer(**options)
     alerted = False
@@ -152,6 +158,8 @@ def _cmd_logs(args) -> int:
     if args.follow:
         return _cmd_follow(args)
     options = _log_options(args)
+    report = _new_report(args)
+    options["observer"] = report.see if report else None
     analyzer = LogAnalyzer(**options)
     if args.access_log == "-":
         src = _stdin()
@@ -167,6 +175,7 @@ def _cmd_logs(args) -> int:
               file=sys.stderr)
     findings = [f for f in analyzer.summary() if f.severity >= args.min_severity]
     _emit(findings, args.json)
+    _write_report(args, report, analyzer, findings)
     _tell_ignored(options["ignore"])
     _tell_uncounted(analyzer.correlations)
     if not args.json and findings:
@@ -176,6 +185,26 @@ def _cmd_logs(args) -> int:
     if analyzer.unparsed_lines and not analyzer.parsed_lines:
         return 2                # nothing was analysed, so this is not a clean log
     return 1 if findings else 0
+
+
+def _new_report(args) -> Optional[Report]:
+    """The HTML report, if one was asked for. A mistake in the file's name must not cost a file, least of all the log."""
+    if args.html is None:
+        return None
+    if os.path.isfile(args.html):
+        with open(args.html, "rb") as old:
+            start = old.read(300)
+        if start and not is_report(start):
+            raise ValueError(f"--html: {args.html} exists and is not a report, so it is left alone")
+    return Report(max(args.min_severity, Severity.MEDIUM))
+
+
+def _write_report(args, report: Optional[Report], analyzer: LogAnalyzer, findings: List[Finding]) -> None:
+    if report is None or analyzer.unparsed_lines and not analyzer.parsed_lines:
+        return                  # a report about nothing would look like a clean one
+    report.add_totals(findings)
+    write_output(args.html, report.html(args.lang, analyzer.ignored, analyzer.unparsed_lines))
+    print(printable(f"note: report written to {args.html}"), file=sys.stderr)
 
 
 def _ports(text: str) -> List[int]:
@@ -334,6 +363,8 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("access_log", help="path to access log, or - for stdin")
     pl.add_argument("--follow", action="store_true",
                     help="keep reading and report findings as they happen (with --json, one object per line)")
+    pl.add_argument("--html", metavar="FILE", help="also write a report that people can read, as one HTML file")
+    pl.add_argument("--lang", choices=LANGUAGES, default="en", help="language of that report (default en)")
     pl.add_argument("--burst-window", type=int, default=60)
     pl.add_argument("--burst-threshold", type=int, default=100)
     pl.add_argument("--login-window", type=int, default=21_600, metavar="SECONDS",

@@ -152,6 +152,15 @@ Private addresses, your proxies, the address you are logged in from over SSH and
 and so is one that sends most of the traffic, which is probably a proxy or CDN. What is left out is reported. Read the list
 before you use it: one address can stand for a whole school or mobile network.
 
+### A report to pass on
+
+`--html` also writes a report in plain words, as one HTML file that loads nothing and runs no scripts. It says
+what was tried, by whom, when, how the server answered and what to do. It holds visitors' addresses, so share it with care:
+
+```sh
+sentineld logs access.log --html report.html           # --lang tr for Turkish
+```
+
 ### Your own Sigma rules
 
 ```sh
