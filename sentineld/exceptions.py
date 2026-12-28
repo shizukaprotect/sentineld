@@ -30,8 +30,8 @@ from .signatures import _CLASSES, _decode_and_fold, Finding
 # about everything an address did.
 _PARAM, _REQUEST, _ADDRESS = "param", "request", "address"
 
-_EVASION = ("multi_layer_url_encoding", "versioned_sql_comment", "inline_sql_comment", "overlong_utf8", "null_byte",
-            "whitespace_obfuscation", "hex_unicode_encoding", "mixed_case_keyword")
+_EVASION = ("multi_layer_url_encoding", "versioned_sql_comment", "inline_sql_comment", "overlong_utf8", "encoded_dot_segment",
+            "null_byte", "whitespace_obfuscation", "hex_unicode_encoding", "mixed_case_keyword")
 _FROM_LOGS = {
     "recon/bare_or_missing_ua": _REQUEST, "recon/malformed_request": _REQUEST, "score/request_score": _REQUEST,
     "recon/request_burst": _ADDRESS, "recon/path_enumeration": _ADDRESS, "recon/fuzzing_404s": _ADDRESS,

@@ -143,8 +143,10 @@ def _count_encoding_layers(raw: str) -> int:
 
 # Bytes that only a broken decoder turns into ASCII: overlong UTF-8 (%c0%ae = "."),
 # its malformed relatives (%c0%2e, %c1%1c), and IIS-style %uXXXX.
-_OVERLONG = re.compile(r"%(?:c([01])%([0-9a-f]{2})|(?:e0%8|f0%80%8|f8%80%80%8)([01])%([89ab][0-9a-f])"
-                       r"|u([0-9a-f]{4}))", re.IGNORECASE)
+_OVERLONG = re.compile(r"%(?:c([01])%([0-9a-f]{2})|(?:e0%8|f0%80%8|f8%80%80%8|fc%80%80%80%8)([01])%([89ab][0-9a-f])"
+                       r"|u([0-9a-f]{4})|c0(?=\.)|bg%qf)", re.IGNORECASE)
+# The two digits after a percent sign, themselves encoded and each with one sign too many: %%32%%66 = %2f.
+_SPLIT_PERCENT = re.compile(r"%%(3[2-7])%{1,2}(3[0-9]|[46][1-6])", re.IGNORECASE)
 _LONG_ENTITY = re.compile(r"&#(?:x[0-9a-f]{40,}|[0-9]{40,});?", re.IGNORECASE)
 _BACKSLASH_ESCAPE = re.compile(r"\\(?:u([0-9a-f]{4})|x([0-9a-f]{2}))", re.IGNORECASE)
 # Look-alikes that NFKC leaves alone. U+560A/U+560D truncate to LF/CR.
@@ -152,11 +154,16 @@ _LOOKALIKES = str.maketrans({"\u3002": ".", "\u2215": "/", "\u2044": "/", "\u221
                              "\u2039": "<", "\u203a": ">", "\xab": "<", "\xbb": ">"})
 
 
+# Some decoders keep only the low bits, drop half a character, or count on after "f": %bg%qf = %c0%af.
+_BROKEN = {"%c1%af": "/", "%c0": "", "%bg%qf": "/"}
+
+
 def _overlong_char(m) -> str:
     if m[5]:
         return chr(int(m[5], 16))
-    if m[0].lower() == "%c1%af":     # some decoders keep only the low bits
-        return "/"
+    known = _BROKEN.get(m[0].lower())
+    if known is not None:
+        return known
     lead, last = (m[1], m[2]) if m[1] else (m[3], m[4])
     return chr(int(lead) << 6 | int(last, 16) & 0x3F)
 
@@ -170,6 +177,8 @@ def _decode_and_fold(raw: str) -> str:
         if "%" not in cur:
             cur = cur.replace("+", " ")
             break
+        if "%%" in cur:
+            cur = _SPLIT_PERCENT.sub(lambda m: f"%{chr(int(m[1], 16))}{chr(int(m[2], 16))}", cur)
         dec = unquote_plus(_OVERLONG.sub(_overlong_char, cur))
         if dec == cur:
             break
@@ -252,8 +261,13 @@ def _has_mixed_case_keyword(raw: str) -> bool:
 
 # A comment wedged between two word characters: un/**/ion, 1/*x*/or
 # Never valid UTF-8, nor a character of the common legacy East Asian encodings.
-_BAD_UTF8 = re.compile(r"%(?:25)*(?:c[01]%(?:25)*(?:1c|2[ef]|5[ce]|a[ef]|[89g-z]\w)|e0%(?:25)*80%|f0%(?:25)*80%|f8%(?:25)*80%)",
+_BAD_UTF8 = re.compile(r"%(?:25)*(?:c[01]%(?:25)*(?:1c|2[ef]|5[ce]|a[ef]|[89g-z]\w)|e0%(?:25)*80%|f0%(?:25)*80%|f8%(?:25)*80%|fc%(?:25)*80%)",
                        re.IGNORECASE)
+# Clients resolve dot segments before they send a path, also encoded ones. "..%2f" is not one
+# to them, and climbs only once a server decodes it.
+_DOT = r"%(?:25)*2e"
+_ENCODED_CLIMB = re.compile(r"/(?:[^?\s]{0,1000}?/)?(?:(?:\.|" + _DOT + r"){2}%(?:25)*(?:2f|5c)|(?:" + _DOT + r"(?:\.|" + _DOT + r")|\." + _DOT + r")(?:[/;?]|$))",
+                            re.IGNORECASE)
 _SPLITTING_COMMENT = re.compile(r"\w/\*[^*]{0,40}\*/\w")
 
 
@@ -276,6 +290,32 @@ def _scan_comments(raw: str, where: str, hides_attack: bool) -> List[Finding]:
     return []
 
 
+def _scan_escapes(raw: str, where: str) -> List[Finding]:
+    """Percent escapes and bytes that no ordinary client sends."""
+    out: List[Finding] = []
+    if "%" in raw and _BAD_UTF8.search(raw):
+        out.append(Finding(
+            "evasion", "overlong_utf8", Severity.MEDIUM,
+            "Overlong or malformed UTF-8 bytes used to disguise '.', '/' or '\\'.",
+            where, raw[:120], tags=["waf-bypass"],
+        ))
+
+    if raw[0] == "/" and "%" in raw and _ENCODED_CLIMB.match(raw):
+        out.append(Finding(
+            "evasion", "encoded_dot_segment", Severity.MEDIUM,
+            "Path with an encoded '..' or '../', which no browser sends.",
+            where, raw[:120], tags=["waf-bypass"],
+        ))
+
+    if "%00" in raw or "\x00" in raw:
+        out.append(Finding(
+            "evasion", "null_byte", Severity.HIGH,
+            "Null byte present — used to truncate values and bypass checks.",
+            where, raw[:120], tags=["waf-bypass"],
+        ))
+    return out
+
+
 def _scan_evasion(raw: str, where: str, hides_attack: bool) -> List[Finding]:
     """``hides_attack``: an attack signature matched once the value was decoded."""
     out: List[Finding] = []
@@ -291,21 +331,9 @@ def _scan_evasion(raw: str, where: str, hides_attack: bool) -> List[Finding]:
 
     out += _scan_comments(raw, where, hides_attack)
 
+    out += _scan_escapes(raw, where)
+
     lower = raw.lower()
-    if "%" in raw and _BAD_UTF8.search(raw):
-        out.append(Finding(
-            "evasion", "overlong_utf8", Severity.MEDIUM,
-            "Overlong or malformed UTF-8 bytes used to disguise '.', '/' or '\\'.",
-            where, raw[:120], tags=["waf-bypass"],
-        ))
-
-    if "%00" in lower or "\x00" in raw:
-        out.append(Finding(
-            "evasion", "null_byte", Severity.HIGH,
-            "Null byte present — used to truncate values and bypass checks.",
-            where, raw[:120], tags=["waf-bypass"],
-        ))
-
     # whitespace-control obfuscation inside an otherwise printable value
     if ("%0" in raw and re.search(r"%0[9abcd]", lower)) or _WS_RUN.search(raw):
         out.append(Finding(
@@ -757,32 +785,46 @@ _CMDI = [
 ]
 
 _SEP = r"(?:[/\\]|0x2f|0x5c){1,4}"
-_UP = r"(?:\.{2,4};?" + _SEP + r"(?:\." + _SEP + r")?)"
+# One step up, also with something between dots and separator that a decoder drops.
+_UP = r"(?:(?:\.|0x2e){2,4}[; \x01-\x1f]{0,2}" + _SEP + r"(?:\." + _SEP + r")?)"
+# Name and address of a parameter that is handed another site's address.
+_NAME_START = r"(?:^|[?&;]|[{,]\s?\")"
+_NAME_END = r"(?:\[\w{0,30}\]|\])?(?:=|\"\s?:\s?\")"
+_REMOTE = r"(?:https?|ftps?):/{1,3}"
 # The whole value is a path, rather than text that mentions one.
 _VALUE = r"(?:^|[=\x00]|\.[/\\]|file:/{0,2})"
+_PARAMETER = r"(?:=|\":\s?\")"
+_IMAGE = r"[^&\s\"]{0,200}\.(?:png|jpe?g|gif|svg|webp|ico|css|m?js|woff2?)(?:[&?#\"\s]|$)"
+# Files that hold settings, keys or records of a server, rather than something to download.
+_SETTINGS = r"(?:conf|cnf|cfg|config|ini|env|properties|log|err|pid|sock|sqlite3?|pem|key|htpasswd|bak|old)"
+_LOG_NAME = r"(?:[\w.-]{0,40}(?:access|error)[_-]?logs?|passwd|shadow|my\.cnf)"
 
 _TRAVERSAL = [
-    ("dot_dot_slash", re.compile(_UP + r"{3}|(?:^|[=/\\])" + _UP + r"{2}"), Severity.HIGH,
+    ("dot_dot_slash", re.compile(_UP + r"{3}|(?:^|[=/\\])" + _UP + r"{2}|(?:\.\.2f){3}"), Severity.HIGH,
      "Directory traversal sequence."),
     # One step is enough in a parameter (?file=../config.php), where relative links are
     # rare; images, styles and scripts are the exception.
     ("dot_dot_slash",
-     re.compile(r"(?:=|\":\s?\")" + _UP + r"(?![^&\s\"]{0,200}\.(?:png|jpe?g|gif|svg|webp|ico|css|m?js|woff2?)(?:[&?#\"\s]|$))"),
+     re.compile(_PARAMETER + _UP + r"(?!" + _IMAGE + r")"),
      Severity.MEDIUM,
      "Parameter that starts by climbing out of its directory."),
+    ("dot_dot_slash",
+     re.compile(r"\bfilename\s?=\s?\"[^\"]{0,200}\.\.[/\\]"),
+     Severity.MEDIUM,
+     "Name of an upload that climbs out of a directory."),
     # '../../lib/x' is an ordinary relative import or link.
     ("dot_dot_slash", re.compile(_UP + r"{2}"), Severity.LOW,
      "Relative path climbing two directories."),
     ("sensitive_file",
-     re.compile(r"/etc[/\\]{1,4}(?:passwd|shadow|master\.passwd|sudoers)|(?:boot|win)\.ini\b|/proc/(?:self|\d+)/(?:environ|cmdline|fd|maps|status)"
-                r"|windows[/\\]{1,4}(?:system\.ini|repair[/\\]|system32[/\\]{1,4}(?:drivers|config|cmd\.exe))"
+     re.compile(r"[/\\]etc[/\\]{1,4}(?:passwd|shadow|master\.passwd|sudoers)|(?:boot|win)\.ini\b|/proc/(?:self|\d+)/(?:environ|cmdline|fd|maps|status)"
+                r"|win(?:dows|nt)[/\\]{1,4}(?:system\.ini|repair[/\\]|system32[/\\]{1,4}(?:drivers|config|cmd\.exe))"
                 r"|\.ssh/(?:id_|authorized_keys)|\.aws/credentials|" + _VALUE + r"/{0,4}web-inf/"
-                r"|" + _VALUE + r"[/\\]{0,4}etc[/\\]{1,4}(?:hosts|issue|group|motd|fstab|crontab)(?:\x00|" + _END + r")"),
+                r"|" + _VALUE + r"[/\\]{0,4}(?:private/)?etc[/\\]{1,4}(?:hosts|issue|group|motd|fstab|crontab|passwd|shadow)(?:\x00|" + _END + r")"),
      Severity.HIGH,
      "Attempt to read a sensitive system file."),
     ("sensitive_file",
      re.compile(r"(?:^|[=/\\])\.(?:git/(?:config|head|index)|svn/entries|env|ht(?:access|passwd)|bash_history)(?:\.\w{1,12})?(?:[?\x00]|" + _END + r")"
-                r"|" + _VALUE + r"/{1,4}(?:etc|proc|root|var/(?:log|lib|mail|spool)|usr/local/(?:etc|apache2?|php\d?))/[\w./@-]{2,200}(?:\x00|" + _END + r")"),
+                r"|" + _VALUE + r"/{1,4}(?:(?:private/)?etc|proc|root|run/secrets|dev/shm|var/(?:log|lib|mail|spool|run|db)|usr/local/(?:etc|apache2?|php\d?))/[\w./@-]{2,200}(?:\x00|" + _END + r")"),
      Severity.MEDIUM,
      "Request for a private dotfile or absolute system path."),
     # From the start of a path, so that text which mentions such a file is left alone.
@@ -794,7 +836,8 @@ _TRAVERSAL = [
      Severity.MEDIUM, "Request for editor, credential, log or database dump files."),
     # Browsers and crawlers resolve ".." in a path before they send it.
     ("path_climb",
-     re.compile(r"^/(?:[^?\s]{0,300}/)?\.\.[/\\;][^?\s]{0,200}\.\.(?:[/\\;])(?![^?\s]{0,200}\.(?:png|jpe?g|gif|svg|webp|ico|css|m?js|woff2?)(?:[?\#\s]|$))"),
+     re.compile(r"^/(?:[^?\s]{0,300}/)?\.\.(?:;/|\\\w)|^/[\w-]{1,40}\.\./[\w.]"
+                r"|^/(?:[^?\s]{0,300}/)?\.\.[/\\;][^?\s]{0,200}\.\.(?:[/\\;])(?![^?\s]{0,200}\.(?:png|jpe?g|gif|svg|webp|ico|css|m?js|woff2?)(?:[?\#\s]|$))"),
      Severity.MEDIUM, "Path that still climbs out of a directory when it arrives."),
     ("private_file",
      re.compile(r"(?:=|\":\s?\")[^&\s\"]{0,120}\b(?:wp-config\.php|web\.config|appsettings\.json)(?:$|[&\"\s])|^/@fs/(?:etc|proc|root|home|var|users|windows|[a-z]:)[/\\]"),
@@ -804,13 +847,65 @@ _TRAVERSAL = [
     ("remote_include",
      re.compile(r"=(?:https?|ftp)://\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?/[^&\s?]{0,120}\.(?:php\d?|phtml|jspx?|aspx?|txt|sh)(?![\w.])"),
      Severity.MEDIUM, "Parameter pointing at a script on a bare IP address."),
+    # ?url= and ?next= carry addresses all day, and so does ?page= in statistics. A name that
+    # asks for a template does not, nor for a script: its output would be of no use there.
+    ("remote_include",
+     re.compile(_NAME_START + r"(?:(?:[\w.\[-]{1,20}[_.\[-])?(?:include|inc|require|template|tpl|layout|theme|skin|module|plugin|partial|controller)(?:_?(?:file|path|name))?"
+                + _NAME_END + _REMOTE + r"[^&\s\"?=#]{0,200}\.(?:php\d?|phtml|phar|inc|txt|jspx?|aspx?|cgi|pl|py|sh)"
+                r"|(?:file|filename|file_?path|path|lang|language|locale|header|footer)" + _NAME_END + _REMOTE + r"[^&\s\"?=#]{0,200}\.(?:php\d?|phtml|phar|inc))"
+                r"(?:$|[?&\"\s])"),
+     Severity.MEDIUM, "Parameter for a template or file that names a script on another server."),
+    ("remote_include",
+     re.compile(_NAME_START + r"(?:[\w.\[-]{1,20}[_.\[-])?(?:include|inc|require|template|tpl|layout|theme|skin|module|plugin|page|file|path|lang|language|view|content|header|footer|dir|folder|document|doc)"
+                + _NAME_END + _REMOTE + r"[^&\s\"?=#]{1,200}(?:\.(?:txt|inc|dat|gif|jpe?g|png|log)\?{1,2}(?:$|[&\"\s])"
+                r"|[/_-](?:(?:web)?shell|c99|r57|cmd|backdoor)\d{0,3}(?:\.(?:php\d?|phtml|txt|inc|jspx?|aspx?|gif|jpe?g))?(?:$|[?&\"\s]))"),
+     Severity.MEDIUM, "Parameter for a file that names a remote file, cut off with '?' or called a shell."),
+    ("remote_include",
+     re.compile(_NAME_START + r"(?:[\w.\[-]{0,40}(?:abs(?:olute)?_?path|inc(?:lude)?_?(?:path|dir|file)|(?:root|lib|class|module|plugin)_(?:path|dir)|doc(?:ument)?_?root)|globals\[\w{1,40})"
+                + _NAME_END + _REMOTE + r"[\w\[]"),
+     Severity.MEDIUM, "Setting for a directory of the application that names another server."),
     ("stream_wrapper",
-     re.compile(r"\bphp://(?:filter|input|std(?:in|out)|fd|memory|temp)|\b(?:expect|phar|zip|compress\.\w{1,6}|glob|ogg)://"
-                r"|\bdata:(?://)?text/plain\s*[;,]|\bfile:/{2,4}(?:etc|proc|var|root|dev|windows|[a-z]:)[/\\]"),
+     re.compile(r"\bphp://(?:filter|input|output|std(?:in|out)|fd|memory|temp)|\b(?:expect|phar|zip|rar|compress\.\w{1,6}|glob|ogg)://"
+                r"|\bdata:(?://)?text/plain\s*[;,]|\bfile:(?:/{2,4}|//(?:localhost|127\.0\.0\.1)/)(?:etc|proc|var|root|dev|windows|[a-z]:)[/\\]"
+                # "<?php" and "<?=" in Base64; "<?xml" of an SVG image starts differently
+                r"|\bdata:[^,\s]{0,80};base64,(?:pd9wa|pd89)|\bdata:application/x-(?:httpd-)?php\b"),
      Severity.HIGH,
      "Stream wrapper (php://, phar://, file://) used for file inclusion."),
     ("stream_wrapper", re.compile(r"\bssh2\.(?:shell|exec|tunnel|sftp|scp)://"), Severity.HIGH,
      "PHP wrapper that opens an SSH connection."),
+    ("stream_wrapper",
+     re.compile(r"(?:^|=|\":\s?\")(?:(?:view-source:)?file:/{1,4}(?:localhost/)?(?:home|usr|opt|srv|app|tmp|users|private|etc|proc|root|var)/[\w.]"
+                r"|jar:(?:file|https?|ftp):|classpath\*?:/?[\w/-]{1,80}\.(?:ya?ml|xml|properties)\b|unix:/{1,3}[\w./-]{1,80}\.sock\b)"),
+     Severity.MEDIUM, "Address of a local file or of a file inside an archive."),
+    # Whole values that name a file of the server by its full path.
+    ("server_file",
+     re.compile(_VALUE + r"/{1,4}(?:(?:var/(?:www|adm|cache|backups?|opt|apache2?|htmp)|usr/(?:local|share|lib(?:64)?|src|home|pkgsrc|etc))/(?:[\w./@+-]{0,200}\.(?:"
+                + _SETTINGS + r"|xml|ya?ml|php\d?|inc|sql|db|passwd)|(?:[\w.@+-]{1,60}/){0,8}" + _LOG_NAME + r")"
+                r"|(?:opt|srv|home/[\w.-]{1,40})/(?:[\w./@+-]{0,200}\.(?:" + _SETTINGS + r"|sql|db)|(?:[\w.@+-]{1,60}/){0,8}(?:" + _LOG_NAME
+                + r"|(?:database|secrets?|credentials|config|application|server|tomcat-users)\.(?:ya?ml|xml)))"
+                r"|private/var/[\w./-]{2,200}|tmp/sess_\w{1,80}|dev/fd/\d{1,3}|\.dockerenv"
+                r"|(?:system/|users/[\w.-]{1,40}/)?library/(?:preferences|keychains|launch(?:daemons|agents)|application support|webserver|logs|cookies|caches|coreservices)/[\w./ -]{1,200}\.(?:plist|keychain(?:-db)?|binarycookies|db|log|conf))" + _END
+                + r"|" + _PARAMETER + r"/(?:app|code|workspace|www|htdocs|apache\d?|php\d?|xampp|lampp)/(?:[\w./@+-]{0,200}\.(?:" + _SETTINGS
+                + r"|sql)|(?:[\w.@+-]{1,60}/){0,8}(?:" + _LOG_NAME + r"|(?:database|secrets?|credentials)\.ya?ml))(?:\"|" + _END + r")"),
+     Severity.MEDIUM, "Full path of a settings, log or source file on the server."),
+    ("windows_file",
+     re.compile(r"(?:^|=|\":\s?\")(?:[/\\]{1,4}(?:[?.]\\)?)?(?:%(?:systemdrive|systemroot|windir|programdata|programfiles|appdata|userprofile)%[/\\]{1,4}"
+                r"|[a-z]:[/\\]{1,4}(?:windows|winnt|inetpub|xampp|wamp\w{0,4}|appserv|programdata|program files(?: \(x86\))?|php\d?|apache\w{0,10}|mysql\w{0,8}|nginx|tomcat\w{0,3}|logs"
+                r"|users[/\\]{1,4}[^/\\&\"=]{1,40}[/\\]{1,4}(?:appdata|\.\w{2,12}))[/\\]{1,4})[^&\"=<>|*?]{0,250}"
+                r"(?:\.(?:" + _SETTINGS + r"|xml|txt|inf|ps1|bat|reg|evtx?|mdf|sql|db|php\d?|aspx?|jspx?|asa|passwd|id_\w{2,8})|[/\\](?:access|error)_logs?|[/\\](?:sam|ntuser\.dat))"
+                r"(?:\"|" + _END + r")"
+                r"|(?:=[/\\]|^\\)[/\\]{0,3}(?:windows|winnt|inetpub|xampp|wamp\w{0,4}|appserv|program files(?: \(x86\))?)[/\\]{1,4}[^&\"=<>|*?]{0,250}(?:\.(?:" + _SETTINGS
+                + r"|xml|php\d?|aspx?)|[/\\](?:access|error)_logs?)" + _END
+                + r"|(?:^|=)(?:\\\\(?:[?.]\\[a-z]:\\|[\w.-]{1,80}\\(?:[a-z]\$|admin\$|ipc\$)|[\w.-]{1,80}\\[^&\"=<>|*?]{1,200}\.(?:php\d?|phtml|jspx?|aspx?|dll|exe|ps1|bat|vbs|hta)" + _END + r"))"),
+     Severity.MEDIUM, "Full path of a system, settings or log file on Windows, or a network share."),
+    ("private_file",
+     re.compile(r"(?:^|[=/])~?\w{0,32}/(?:[\w.@-]{1,40}/){0,6}\.(?:(?:ba|z|k|a|c|tc|fi)?sh|python|node_repl|mysql|psql|sqlite|irb|pry|rediscli|mongo|dbshell)_?history" + _END
+                + r"|(?:^|=)/{0,2}(?:[\w.-]{1,40}/){0,6}\.config/(?:gcloud|gh|hub|rclone|doctl|op|composer|git)/[\w.]"
+                r"|(?:^|=)~\w{0,32}/\.(?:ssh|aws|azure|gnupg|kube|docker|config|netrc|npmrc|pgpass|my\.cnf|env|git-credentials|(?:bash|zsh)rc|profile)(?:/[\w./-]{1,120})?" + _END
+                + r"|(?:^|=)[^\s=?]{0,200}/(?:web|meta)-inf/(?:web\.xml|context\.xml|classes/|lib/|config/|manifest\.mf|maven/|[\w-]{1,40}\.(?:xml|properties))"
+                r"|(?:^|=)(?:web|meta)-inf/\w[\w./-]{0,120}\.\w{2,10}" + _END
+                + r"|" + _PARAMETER + r"[^&\s\"=]{0,120}[/\\](?:tomcat-users\.xml|httpd\.conf|php\.ini|my\.cnf|database\.yml|applicationhost\.config|id_(?:rsa|dsa|ecdsa|ed25519))(?:$|[&\"\s])"),
+     Severity.MEDIUM, "Parameter or path that names a history, key or settings file."),
 ]
 
 # Expression delimiters of the common template engines.
@@ -1027,19 +1122,22 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
                        ("( <?",), ("child_process process. ._load function",)],
     "chained_tool": [(), ("; | && -wrapper",)],
     "reverse_shell_hint": [("/dev/tcp/ -i -e mkfifo", "/dev/tcp/ bash nc mkfifo")],
-    "dot_dot_slash": [("..", "/ \\ 0x"), ("..", "= :", "/ \\ 0x"), ("..", "/ \\ 0x")],
+    "dot_dot_slash": [(".. 0x2e", "/ \\ 0x 2f"), (".. 0x2e", "= :", "/ \\ 0x"), ("filename", "../ ..\\"), (".. 0x2e", "/ \\ 0x")],
     "sensitive_file": [
-        ("etc/ etc\\ .ini /proc/ windows/ windows\\ .ssh/ .aws/ web-inf/",),
-        (".git/ .svn/ .env .htaccess .htpasswd .bash_history /etc/ /proc/ /root/ /var/ /usr/local/",),
+        ("etc/ etc\\ .ini /proc/ windows/ windows\\ winnt/ winnt\\ .ssh/ .aws/ web-inf/",),
+        (".git/ .svn/ .env .htaccess .htpasswd .bash_history /etc/ /proc/ /root/ /var/ /usr/local/ run/secrets/ /dev/",),
         ("/proc/ /sys/",)],
-    "private_file": [(".s .a .g .k .d .c .w .z .v .i .n .p .m .r .j wp-",), ("wp-config web.config appsettings /@fs/",)],
-    "path_climb": [("/..",)],
+    "private_file": [(".s .a .g .k .d .c .w .z .v .i .n .p .m .r .j wp-",), ("wp-config web.config appsettings /@fs/",),
+        ("history /. .config/ -inf/ tomcat-users httpd.conf php.ini my.cnf database.yml applicationhost id_",)],
+    "server_file": [("var/ usr/ opt/ srv/ home/ tmp/sess .dockerenv dev/fd library/ /app/ code/ workspace/ www/ htdocs/ apache php xampp/ lampp/",)],
+    "windows_file": [(":/ :\\ %/ %\\ \\ =/",)],
+    "path_climb": [("../ ..\\ ..;",)],
     "dom_proof": [("document.", "alert confirm prompt")],
     "foreign_host": [("/\\ \\/ //", ".")],
     "callback_host": [("oast interact.sh burpcollaborator dnslog ceye.io requestbin bxss.me xss.ht",)],
-    "remote_include": [("=", "://", ".")],
-    "stream_wrapper": [(":// data:text/plain",),
-        ("ssh2.",)],
+    "remote_include": [("=", "://", "."), (":/", "= :", "."), (":/", "= :"), (":/", "= :")],
+    "stream_wrapper": [(":// data:text/plain base64,pd data:application",),
+        ("ssh2.",), ("file: jar: classpath unix:",)],
     "template_expr": [("{ <% @( <# ?new() #set .__ #_memberaccess t(java.",), ("@{",), ("@{", "["), ("{{", "}}"), ("${", "}"), ("<%=", "%>")],
     "jndi_lookup": [("${ jndi:",)],
     "external_entity": [("<!entity <xi:include <!doctype",)],
