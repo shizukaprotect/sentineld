@@ -36,12 +36,14 @@
   `query_operator` and `server_script`. A number followed by `'` is LOW.
 - More template expressions (`template_object`): Jinja, Twig, Smarty, ERB, Pug, Freemarker, Velocity, Spring, OGNL, Razor, Mako, Template
   Toolkit and Jelly, when they reach for the server's objects, files or commands. `{{ user.name }}` stays LOW.
-- Program code as a value (`code_injection`): PHP, Python, JavaScript, Ruby, Groovy, Lua, ASP and ColdFusion, server-side and edge-side
-  includes, and formulas that start a program from a spreadsheet.
+- Program code as a value (`code_injection`): PHP, Python, JavaScript, Ruby, Groovy, Lua, ASP and ColdFusion, and formulas that
+  start a program from a spreadsheet. Server-side and edge-side includes have one name, `server_side_include`.
 - More script injection: leaving an attribute or a tag (`"><b>`), strings closed with `}` or a backtick, functions reached by an indirect
   spelling, and scripts that send away the cookie. New techniques: `markup_breakout`, `data_theft`.
 - XInclude under any prefix and XSLT stylesheets that read files or call functions (`stylesheet_injection`), and a new class `xpath`.
 - A header after a line break in the path, or after a written-out `\r\n`, and one more form of LDAP filters.
+- Fewer false alarms on text with code: the first line of a shown script, relative links and imports, whole SQL and MongoDB queries,
+  event handlers of React, PHP programs that only calculate, PowerShell commands, .NET types and file names mentioned in a sentence.
 - `--ml` for `scan` and `logs`, `ml=True` in Python: a small trained model also judges the values that no signature
   reported. Off by default. See [`ml/`](ml/README.md).
 
