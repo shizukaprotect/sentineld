@@ -135,6 +135,22 @@ uydurabilir.
 Reddedilen girişler 6 saat boyunca toplanır: tek adresten 20 tanesi `password_guessing`, neredeyse hiçbiri giremeyen
 20 adres `credential_spray` olur. `--login-window` ve `--login-failures` ile değiştirilir.
 
+### Engellenecek adreslerin listesi
+
+```sh
+sentineld block access.log                                       # önce bir bak
+sentineld block access.log --format nftables > block.nft         # ya da nginx, apache, --json
+sudo nft -c -f block.nft && sudo nft -f block.nft                # bunu sen çalıştırırsın; geri almak için: nft delete table inet sentineld
+```
+
+`block` yalnızca yazar, güvenlik duvarına hiç dokunmaz. Bir adres, kaydın son 24 saatinde 3 saldırı yaptıysa ve isteklerinin en az
+onda biri saldırıysa ya da parola deniyorsa listeye girer. Önerilen engel bir saatle başlar, her yeni saldırıda ikiye katlanır,
+en çok bir hafta olur. nftables listesi yalnızca 80 ve 443 numaralı portları kapatır, SSH açık kalır.
+
+Yerel adresler, vekil sunucuların, SSH ile bağlandığın adres ve `--allow` ile yazdıkların listeye girmez. Trafiğin çoğunu gönderen
+adres de girmez, çünkü büyük olasılıkla bir vekil sunucu ya da CDN'dir. Dışarıda bırakılanlar nedeniyle birlikte yazılır. Listeyi
+kullanmadan önce oku: tek adres koca bir okul ya da mobil ağ olabilir.
+
 ### Kendi Sigma kuralların
 
 ```sh

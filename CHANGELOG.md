@@ -14,6 +14,8 @@
   out of a directory when they arrive, `/@fs/etc/…`, parameters that name `wp-config.php`, `alert(document.domain)`
   without a tag, and `` 8.8.8.8`id` ``. A new class, `redirect`, covers addresses of another site written like a path
   (`/\host`). `python -m benchmarks.nuclei` repeats the measurement.
+- `sentineld block`: lists the addresses to block, worked out from an access log, as plain text, JSON or for nftables, Nginx or
+  Apache. It applies nothing. Private, allowed and shared addresses and likely proxies are left out, with the reason.
 - A script named in an `X-Filename` header counts as an upload.
 - A website with a live demo: the real engine runs in the visitor's browser, on a request,
   a live log or a piece of code.
