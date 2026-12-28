@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- More SQL injection: stacked statements that run a procedure, copy files or change settings, slow queries without a delay function,
+  conditions that compare a function, column or server variable with itself, `is null`, `between`, `in (…)`, `case when 4=4`, arithmetic
+  after a quote (`'-0#`), and more system catalogues. New techniques: `heavy_query`, `quote_operator`; for NoSQL
+  `query_operator` and `server_script`. A number followed by `'` is LOW.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new
