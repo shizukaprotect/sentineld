@@ -27,6 +27,7 @@ sentineld reads input that attackers write, so these matter most:
 - text from an attacker that reaches the terminal, a report or the panel as control characters or HTML
 - the panel (`sentineld panel`) answering someone who does not have its secret key, or being reachable from
   another machine
+- a request that makes the middleware break, block or change what the app gets, or a value sent by a visitor in its event
 - a secret shown in full where the output should be redacted
 - anything changed, run or sent without the option that allows it (`--apply`, `--run-tests`, `--allow-upload`)
 - `sentineld block` listing an address that a visitor can choose freely, so that someone else gets blocked
