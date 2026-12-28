@@ -204,6 +204,20 @@ made up by the client.
 Refused logins add up over 6 hours: 20 from one address is `password_guessing`; 20 addresses of which hardly any got in
 is `credential_spray`. Change this with `--login-window` and `--login-failures`.
 
+### A log format of your own
+
+If a text format is not recognised, name it the way your server's configuration does, as an Nginx `log_format` or an Apache
+`LogFormat`. Use single quotes, so that the shell leaves `$` alone:
+
+```sh
+sentineld logs access.log --log-format '$remote_addr [$time_local] $host "$request" $status "$http_user_agent"'
+sentineld logs access.log --log-format '%v %h %u %t "%r" %>s %D'         # also with --follow, block and panel
+```
+
+It needs the client's address, the status and the request; other variables are read over. Every line is then read in this
+format only, and lines that do not fit are counted. Put quotes around what a visitor can write, such as `"$http_user_agent"`:
+without them it can be unclear where a field ends, and then the status or address of that line is not used.
+
 ### A list of addresses to block
 
 ```sh

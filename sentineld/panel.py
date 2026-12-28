@@ -48,9 +48,9 @@ def find_log(candidates: Iterable[str] = USUAL_LOGS) -> Optional[str]:
 class Traffic:
     """The recent lines of one log and their alerts. Reads only when asked to."""
 
-    def __init__(self, path: str, trusted_proxies: Iterable[str] = ()):
+    def __init__(self, path: str, trusted_proxies: Iterable[str] = (), log_format: Optional[str] = None):
         self.path = path
-        self._live = LiveAnalyzer(trusted_proxies=list(trusted_proxies))
+        self._live = LiveAnalyzer(trusted_proxies=list(trusted_proxies), log_format=log_format)
         self._lock = threading.Lock()
         self._file: Any = None
         self._rest = b""
@@ -115,9 +115,10 @@ class Panel(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"       # there it would let another program share the port
 
-    def __init__(self, log: Optional[str] = None, port: int = 0, trusted_proxies: Iterable[str] = ()):
+    def __init__(self, log: Optional[str] = None, port: int = 0, trusted_proxies: Iterable[str] = (),
+                 log_format: Optional[str] = None):
         self.key = secrets.token_urlsafe(24)
-        self.traffic = Traffic(log, trusted_proxies) if log else None
+        self.traffic = Traffic(log, trusted_proxies, log_format) if log else None
         self.page = Path(__file__).with_name("panel.html").read_text(encoding="utf-8")
         super().__init__(("127.0.0.1", port), _Handler)
 

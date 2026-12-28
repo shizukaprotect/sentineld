@@ -6,6 +6,7 @@ Command-line interface for sentineld.
                    [--follow --notify URL]
     sentineld block ACCESS_LOG [--format list|nftables|nginx|apache] [--allow CIDR]
     sentineld panel [--log ACCESS_LOG] [--port N]
+    sentineld logs|block|panel ... --log-format FORMAT
     sentineld logs ACCESS_LOG --html REPORT [--lang en|tr]
     sentineld scan "GET" "/path?x=..." [--body STR] [--score] [--ignore ENTRY]
     sentineld response FILE
@@ -144,7 +145,8 @@ def _log_options(args) -> dict:
             "rules": rules, "ignore": _ignore_list(args, rules), "ml": args.ml,
             "burst_window_seconds": args.burst_window, "burst_threshold": args.burst_threshold,
             "login_window_seconds": args.login_window, "login_failures": args.login_failures,
-            "trusted_proxies": args.trusted_proxy or [], "period": _period(args)}
+            "trusted_proxies": args.trusted_proxy or [], "period": _period(args),
+            "log_format": args.log_format}
 
 
 def _notifier(args):
@@ -279,7 +281,8 @@ def _cmd_block(args) -> int:
     session = os.environ.get("SSH_CONNECTION", "").split()
     if session:                                 # whoever runs this over SSH must not lock themselves out
         allow.append(session[0].split("%")[0])
-    blocklist = Blocklist(args.strikes, args.share, args.within, args.longest, allow, args.trusted_proxy or [])
+    blocklist = Blocklist(args.strikes, args.share, args.within, args.longest, allow, args.trusted_proxy or [],
+                          args.log_format)
     complete = _read_logs(args, blocklist, blocklist.analyzer)
     entries = blocklist.entries()
     for held in blocklist.held():
@@ -300,7 +303,7 @@ def _cmd_block(args) -> int:
 
 
 def _cmd_panel(args) -> int:
-    with Panel(args.log or find_log(), args.port, args.trusted_proxy or []) as panel:
+    with Panel(args.log or find_log(), args.port, args.trusted_proxy or [], args.log_format) as panel:
         print(f"Open this link on this machine. Only you can see the page:\n\n  {panel.url}\n\nCtrl-C to stop.",
               flush=True)
         try:
@@ -431,6 +434,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="refused logins from one address, or refused addresses, to report (default 20)")
     pl.add_argument("--trusted-proxy", action="append", metavar="CIDR",
                     help="your proxy's address or range; take the client from X-Forwarded-For (repeatable)")
+    pl.add_argument("--log-format", metavar="FORMAT",
+                    help="for a log that is not recognised: the text of your Nginx log_format or Apache LogFormat, in single quotes")
     pl.add_argument("--since", metavar="WHEN",
                     help="leave out what is older: 90m, 24h, 7d, 2026-12-01 or 2026-12-01T14:30+03:00 (without an offset, "
                          "as the log writes its times)")
@@ -460,12 +465,14 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--ports", type=_ports, default=[80, 443], metavar="LIST", help="ports to close with nftables (default 80,443)")
     pb.add_argument("--allow", action="append", metavar="CIDR", help="never list this address or range (repeatable)")
     pb.add_argument("--trusted-proxy", action="append", metavar="CIDR", help="as for logs")
+    pb.add_argument("--log-format", metavar="FORMAT", help="as for logs")
     pb.set_defaults(func=_cmd_block)
 
     pw = sub.add_parser("panel", help="see your own traffic on a page that only this machine can open")
     pw.add_argument("--log", metavar="ACCESS_LOG", help="path to access log (default: look in the usual places)")
     pw.add_argument("--port", type=int, default=8642, help="port on 127.0.0.1 (default 8642; 0 picks a free one)")
     pw.add_argument("--trusted-proxy", action="append", metavar="CIDR", help="as for logs")
+    pw.add_argument("--log-format", metavar="FORMAT", help="as for logs")
     pw.set_defaults(func=_cmd_panel)
 
     ps = sub.add_parser("scan", parents=[common, scoring, ignoring], help="scan a single request")
