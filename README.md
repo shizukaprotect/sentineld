@@ -127,7 +127,11 @@ These formats are recognised by themselves:
 - **JSON:** Nginx (`escape=json`), Caddy, Traefik and Cloudflare Logpush.
 - **IIS** (W3C), with the columns named in its `#Fields:` line. It needs `c-ip`, `cs-uri-stem` and `sc-status`, which are
   on by default. IIS starts a file with a new name every day, and `--follow` stays with the one you gave it.
-- **AWS Application and Classic Load Balancer.** AWS stores these compressed: `zcat *.log.gz | sentineld logs -`.
+- **AWS Application and Classic Load Balancer.** AWS stores these as many compressed files: `sentineld logs *.log.gz`.
+
+`logs` and `block` also take several logs, rotated ones included: `sentineld logs /var/log/nginx/access.log*`. They are read
+as one log, in the order of their times. gzip, bzip2 and xz are unpacked on the way. A file that is damaged, or unpacks to
+far more than a log would, is read in part only: that is reported, and the exit code is then `2`.
 
 Behind a proxy or CDN, name its addresses with `--trusted-proxy 10.0.0.0/8` (repeatable). The client is then taken from
 `X-Forwarded-For`, if the log holds it: the last address that is not one of yours, since anything further left can be

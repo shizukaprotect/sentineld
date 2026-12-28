@@ -126,7 +126,11 @@ teknik en çok 5 dakikada bir tekrarlanır. Python'da `sentineld.live` içindeki
 - **JSON:** Nginx (`escape=json`), Caddy, Traefik ve Cloudflare Logpush.
 - **IIS** (W3C): Sütunlar dosyadaki `#Fields:` satırından okunur. `c-ip`, `cs-uri-stem` ve `sc-status` gerekir, üçü de
   varsayılan olarak açıktır. IIS her gün yeni adlı bir dosya açar; `--follow` ise verdiğin dosyada kalır.
-- **AWS Application ve Classic Load Balancer:** AWS bunları sıkıştırılmış saklar: `zcat *.log.gz | sentineld logs -`.
+- **AWS Application ve Classic Load Balancer:** AWS bunları çok sayıda sıkıştırılmış dosyada saklar: `sentineld logs *.log.gz`.
+
+`logs` ve `block` birden çok log alır, döndürülmüş eski loglar da olur: `sentineld logs /var/log/nginx/access.log*`. Hepsi tek
+bir log gibi, zaman sırasıyla okunur; gzip, bzip2 ve xz dosyaları okunurken açılır. Bozuk olan ya da açılınca bir logdan
+beklenmeyecek kadar büyüyen dosyanın yalnızca bir kısmı okunur: bu bildirilir ve çıkış kodu `2` olur.
 
 Vekil sunucu veya CDN arkasındaysan adreslerini `--trusted-proxy 10.0.0.0/8` ile bildir (birden çok kez yazılabilir).
 Logda varsa istemci adresi `X-Forwarded-For` içinden alınır: sana ait olmayan son adres. Daha soldakileri istemci

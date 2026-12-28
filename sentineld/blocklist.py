@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Union
 
 from .log_analyzer import LogAnalyzer, LogEvent
-from .log_formats import parse_networks
+from .log_formats import is_heading, parse_networks
 from .signatures import Finding, Severity
 
 Address = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
@@ -88,10 +88,16 @@ class Blocklist:
 
     def feed(self, lines: Iterable[str]) -> None:
         for line in lines:
-            before = len(self.analyzer.findings)
             event = self.analyzer.parse(line)
+            if event is not None or not is_heading(line):
+                self.feed_events([event])
+
+    def feed_events(self, events: Iterable[Optional[LogEvent]]) -> None:
+        """Requests that were read elsewhere (see :mod:`sentineld.log_files`); None stands for an unknown line."""
+        for event in events:
+            before = len(self.analyzer.findings)
             if event is None:
-                self.analyzer.unparsed_lines += bool(line.strip()) and not line.startswith("#")
+                self.analyzer.unparsed_lines += 1
                 continue
             self.analyzer.parsed_lines += 1
             self._count(event, self.analyzer.feed_event(event))
