@@ -126,6 +126,42 @@ not from the "test" half as above, and the MDN rows use `files/en-us/learn_web_d
 so compare these rows only with themselves. The public attack lists marked "test" were not
 measured again: which files and which half went into them was not recorded.
 
+### OWASP CRS regression tests
+
+The [CRS](https://github.com/coreruleset/coreruleset) (`f6d2825`) has tests for each of its rules. They were run as
+whole requests: a test counts if it expects its own rule to fire, and it is found if sentineld raises anything at
+`MEDIUM` or above. A hash of rule and test number split them in two. Only misses of the first half were read while
+the signatures were written. Neither the rules nor the tests were copied into this project.
+
+| Tests of the rules for | n, unseen half | found, before → after |
+|---|---:|---:|
+| Java | 571 | 16.3% → 43.6% |
+| SQL injection | 440 | 30.0% → 31.1% |
+| Command execution | 403 | 45.2% → 47.6% |
+| PHP | 170 | 20.6% → 42.4% |
+| Node.js, SSRF, templates, prototype pollution | 130 | 33.1% → 46.2% |
+| XSS | 115 | 39.1% → 40.0% |
+| Protocols, path traversal, remote inclusion | 88 | 34.1% → 36.4% |
+| **All, unseen half** | 1917 | 29.2% → **41.1%** |
+| All, half that was read | 1930 | 29.8% → 44.8% |
+
+These numbers are low on purpose. Many tests are the smallest text that a strict rule reacts to, such as `log(`, `!=`,
+`java.io.File` or any external URL, which ordinary visitors send too. Many also differ from a test in the other half
+by one word, so the unseen half flatters the result.
+
+No new false positive appeared on the sets below or on the bundled corpus. HttpParams XSS rose from 72.9% to 74.6%; its other classes did
+not change. Values per second on the bundled corpus fell by 9 to 15%.
+
+| Benign text, 5,000 paragraphs each | false positives, before → after |
+|---|---:|
+| HttpParams benign values (19,304) | 0% → 0% |
+| Turkish JavaScript tutorial, with code | 1.14% → 1.14% |
+| You Don't Know JS, with code | 0.08% → 0.08% |
+| iluwatar/java-design-patterns, with code (`4cabb20`) | 0.32% → 0.32% |
+| php/doc-tr, without code (`027cb8e`) | 0.26% → 0.26% |
+
+These paragraphs were drawn anew, so compare the rows only with themselves.
+
 ### Speed
 
 On the bundled holdout about 47,000 → 16,000 values per second on one

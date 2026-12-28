@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- More attack forms, found by measuring against the OWASP CRS tests: PHP calls, tags and names put
+  together from pieces, Node.js `child_process`, Java class names given as a value or hidden in Base64,
+  administration tools after a separator, SQL Server procedures, JSON operators in SQL, IMAP and
+  POP3 commands after a line break, addresses written as one number, names such as `lvh.me` that lead to
+  the server itself, `/proc` and `/sys`, and folders of more AI editors.
+- A script named in an `X-Filename` header counts as an upload.
 - A website with a live demo: the real engine runs in the visitor's browser, on a request,
   a live log or a piece of code.
 - README in English and Turkish.

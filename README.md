@@ -249,7 +249,7 @@ Public data that was not looked at while tuning, at `MEDIUM` and above:
 | HttpParams data set | Values | Found |
 |---|---:|---:|
 | SQL injection | 10,852 | 95.7% |
-| XSS | 532 | 72.9% |
+| XSS | 532 | 74.6% |
 | Command injection | 89 | 66.3% |
 | Path traversal | 290 | 50.7% |
 | Ordinary values | 19,304 | 0 false alarms |
