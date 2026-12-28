@@ -40,7 +40,7 @@ from .exceptions import IgnoreList
 from .host_scan import scan_host, HostIOC
 from .net_sentry import NetSentry
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = [
     "Finding",

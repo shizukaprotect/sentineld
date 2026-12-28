@@ -1,10 +1,43 @@
 # Changelog
 
-## Unreleased
-- `SECURITY.md`: how to report a security problem privately, and what counts as one.
+## 1.4.0
+
+The first version published as a release. Requests, logs and responses that were clean before may show new
+findings, because many attack forms were added.
+
+### Commands and options
+- `sentineld block`: lists the addresses to block, worked out from an access log, as plain text, JSON or for nftables, Nginx or
+  Apache. It applies nothing. Private, allowed and shared addresses and likely proxies are left out, with the reason.
+- `sentineld panel`: a button shows your own traffic and its alerts, on a page that only your
+  machine can open. The traffic on the website stays fictional.
+- `scan --score` and `logs --score`: several weak signs in one request add up to one verdict.
+  Each technique counts once; `--score-threshold` and `--sensitivity` adjust it. With
+  `scan --score` the exit code follows the verdict. In Python: `score_findings`.
+- `sentineld response FILE` and `scan_response`: what a response that you saved gives away.
+  Database errors, stack traces, debug pages, directory listings, server-side source and
+  private keys. Quoted in a code sample they are LOW, except for keys.
+- `--ignore "sqli/quote_comment path=/search param=q"` and `--ignore-file` for `scan` and `logs`
+  leave out a hit that you know to be harmless. An unknown technique or an entry that can
+  never apply is an error, and the number of ignored hits is shown. The same attack in another
+  parameter is still reported. In Python: `IgnoreList`.
+
+### Logs and Sigma
 - Logs of IIS (W3C format, any choice of columns) and of AWS Application and Classic Load Balancers are read.
   The first steps of a Windows sign-in, which IIS logs as 401, do not count as password guessing, and
   `--follow` and the panel can read a file that IIS is still writing.
+- JSON access logs are read: Nginx, Caddy, Traefik and Cloudflare Logpush.
+- `logs --trusted-proxy` takes the client address from `X-Forwarded-For`, ignoring what the
+  client itself put there.
+- Slow password guessing from one address (`password_guessing`) and guessing spread over many
+  (`credential_spray`). In live alerts the latter has `-` as its address.
+- `logs --sigma RULES` also applies Sigma rules for web servers, from a file or folder of
+  yours. Rules that an access log cannot answer are named and skipped.
+- Sigma correlation rules: `event_count`, `value_count` and `temporal`, per `group-by` within a
+  `timespan`. Rules they refer to by name or id stay silent unless `generate` is set. Only `gt`
+  and `gte` conditions; what is not supported is named and skipped. Memory is bounded, and a
+  warning tells when that cost something.
+
+### Detection
 - More attack forms, found by measuring against the OWASP CRS tests: PHP calls, tags and names put
   together from pieces, Node.js `child_process`, Java class names given as a value or hidden in Base64,
   administration tools after a separator, SQL Server procedures, JSON operators in SQL, IMAP and
@@ -15,23 +48,9 @@
   out of a directory when they arrive, `/@fs/etc/…`, parameters that name `wp-config.php`, `alert(document.domain)`
   without a tag, and `` 8.8.8.8`id` ``. A new class, `redirect`, covers addresses of another site written like a path
   (`/\host`). `python -m benchmarks.nuclei` repeats the measurement.
-- `sentineld block`: lists the addresses to block, worked out from an access log, as plain text, JSON or for nftables, Nginx or
-  Apache. It applies nothing. Private, allowed and shared addresses and likely proxies are left out, with the reason.
 - A script named in an `X-Filename` header counts as an upload.
-- A website with a live demo: the real engine runs in the visitor's browser, on a request,
-  a live log or a piece of code.
-- README in English and Turkish.
-- `sentineld panel`: a button shows your own traffic and its alerts, on a page that only your
-  machine can open. The traffic on the website stays fictional.
 - A parameter that starts with a single `../`, as in `?file=../config.php`, is MEDIUM.
   Images, styles and scripts are exempt.
-- JSON access logs are read: Nginx, Caddy, Traefik and Cloudflare Logpush.
-- `logs --trusted-proxy` takes the client address from `X-Forwarded-For`, ignoring what the
-  client itself put there.
-- Slow password guessing from one address (`password_guessing`) and guessing spread over many
-  (`credential_spray`). In live alerts the latter has `-` as its address.
-- `logs --sigma RULES` also applies Sigma rules for web servers, from a file or folder of
-  yours. Rules that an access log cannot answer are named and skipped.
 - Two new classes: `deser` (PHP, Java and node-serialize objects) and `proto` (prototype
   pollution).
 - Commands broken up with quotes (`c'a't`), wildcards in place of names, Windows batch and
@@ -46,22 +65,14 @@
   markup that redirects a page.
 - Requests for editor, credential and database dump files, scripts on a bare IP address,
   and a second HTTP request or mail command after a line break.
-- `scan --score` and `logs --score`: several weak signs in one request add up to one verdict.
-  Each technique counts once; `--score-threshold` and `--sensitivity` adjust it. With
-  `scan --score` the exit code follows the verdict. In Python: `score_findings`.
-- `sentineld response FILE` and `scan_response`: what a response that you saved gives away.
-  Database errors, stack traces, debug pages, directory listings, server-side source and
-  private keys. Quoted in a code sample they are LOW, except for keys.
-- `--ignore "sqli/quote_comment path=/search param=q"` and `--ignore-file` for `scan` and `logs`
-  leave out a hit that you know to be harmless. An unknown technique or an entry that can
-  never apply is an error, and the number of ignored hits is shown. The same attack in another
-  parameter is still reported. In Python: `IgnoreList`.
-- Sigma correlation rules: `event_count`, `value_count` and `temporal`, per `group-by` within a
-  `timespan`. Rules they refer to by name or id stay silent unless `generate` is set. Only `gt`
-  and `gte` conditions; what is not supported is named and skipped. Memory is bounded, and a
-  warning tells when that cost something.
+
+### Other
 - Scanning is faster than in 1.3.0 although there are more signatures: most of them run only
   on a value that contains something they need.
+- A website with a live demo: the real engine runs in the visitor's browser, on a request,
+  a live log or a piece of code.
+- README in English and Turkish.
+- `SECURITY.md`: how to report a security problem privately, and what counts as one.
 
 ## 1.3.0
 
