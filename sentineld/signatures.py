@@ -572,6 +572,10 @@ _XSS = [
                 r"(?:alert|confirm|prompt|eval|fetch|import|print)\s?[(`]"
                 r"|\beval\s*\(\s*(?:atob|unescape|string\.fromcharcode|location)\b"),
      Severity.HIGH, "Value closes a script string and calls a function."),
+    # The usual proof of a script injection, also where the tag around it was mangled or is not needed.
+    ("dom_proof",
+     re.compile(r"\b(?:alert|confirm|prompt)\s?[(`]\s?[`'\"]?document\.(?:cookie|domain)\b"),
+     Severity.MEDIUM, "Call that shows the page's cookie or domain."),
 ]
 
 _CMD_PATH = r"(?:/(?:usr/)?(?:local/)?s?bin/)"
@@ -706,6 +710,9 @@ _CMDI = [
                 r"|\$\(\s?(?:printf|base64|xxd|rev|expr|awk|sed|grep|seq|sort|find|tr|hostname|date)\s[-+'\"\d/$]|\$\(\s?(?:hostname|date|pwd|uptime|printenv)\s?\)"
                 r"|`\s?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r"|hostname)\b[^`]{0,100}`\.[\w-]{1,60}\.\w"),
      Severity.HIGH, "Command substitution $(...) / backticks."),
+    ("command_substitution",
+     re.compile(r"[\w.]\$\(\s?(?:id|whoami|uname)\s?[;|&)]|[\w.]`\s?(?:id|whoami|uname|ifconfig)\s?`(?:&|$)"),
+     Severity.HIGH, "Command substitution $(...) / backticks."),
     ("shell_glob",
      _Containing(r"*|[|?", r"(?:^|[\s=;|&(<])/(?:(?:usr/)?s?bin|etc|proc|root)/[\w./-]{0,30}(?:\[[^\]\s/]{1,10}\]|\*\w|\w\*(?:$|[\s;|&])|\?\w{0,8}\?\w{0,8}(?:$|[\s;|&]))"
                 r"|(?:^|[\s=;|&(<])/(?:\[b\]in|b\[i\]n|bi\[n\]|\[e\]tc|e\[t\]c|et\[c\]|\[u\]sr|u\[s\]r|us\[r\])/|(?:^|[\s=;|&(])/\w{0,4}[?*]\w{0,4}/(?:cat|sh|bash|nc|id|ls|wget|curl|whoami|passwd|shadow)\b"),
@@ -785,6 +792,13 @@ _TRAVERSAL = [
                 r"|wp-content/(?:debug|errors?)\.log|wp-config\.php[.~_])"
                 r"|^/(?:[\w.-]{1,40}/){0,6}[\w-]{1,60}\.sql(?:\.(?:zip|gz|bz2|xz|7z|tar))?(?:$|[?&])"),
      Severity.MEDIUM, "Request for editor, credential, log or database dump files."),
+    # Browsers and crawlers resolve ".." in a path before they send it.
+    ("path_climb",
+     re.compile(r"^/(?:[^?\s]{0,300}/)?\.\.[/\\;][^?\s]{0,200}\.\.(?:[/\\;])(?![^?\s]{0,200}\.(?:png|jpe?g|gif|svg|webp|ico|css|m?js|woff2?)(?:[?\#\s]|$))"),
+     Severity.MEDIUM, "Path that still climbs out of a directory when it arrives."),
+    ("private_file",
+     re.compile(r"(?:=|\":\s?\")[^&\s\"]{0,120}\b(?:wp-config\.php|web\.config|appsettings\.json)(?:$|[&\"\s])|^/@fs/(?:etc|proc|root|home|var|users|windows|[a-z]:)[/\\]"),
+     Severity.MEDIUM, "Parameter that names a configuration file, or a path outside the project."),
     ("sensitive_file", re.compile(r"^/{1,4}(?:proc|sys/(?:block|bus|class|devices|firmware|kernel))/[\w.-]"), Severity.MEDIUM,
      "Request for the kernel's own files."),
     ("remote_include",
@@ -859,9 +873,22 @@ _SSRF = [
      re.compile(r"(?:^|=|://)(?://)?(?:[^/@\s=]{0,60}@)?(?:(?:host|gateway|kubernetes)\.docker\.internal|kubernetes\.default\.svc(?:\.cluster\.local)?"
                 r"|localhost\d?\.localdomain\d?|(?:[\w-]{1,40}\.)?(?:lvh\.me|localtest\.me|vcap\.me))(?:[:/?\#&]|$)"),
      Severity.MEDIUM, "Name that leads to the server itself or into its network."),
+    # Scanners prove a hidden request by having it arrive at one of these public services.
+    ("callback_host",
+     re.compile(r"[/\\=@.\"](?:oast\.(?:fun|pro|live|site|online|me)|interact\.sh|oastify\.com|burpcollaborator\.net|dnslog\.(?:cn|store)|ceye\.io"
+                r"|requestbin\.net|bxss\.me|xss\.ht)(?:[:/?\#&\"'\\\s<]|$)"),
+     Severity.MEDIUM, "Address of a service that scanners use to catch requests made by the server."),
     ("internal_address",
      re.compile(r"://(?:[^/@\s]{0,60}@)?(?:localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b|\[::1?\]|10\.\d|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)"),
      Severity.LOW, "URL pointing at a loopback or private address."),
+]
+
+_REDIRECT = [
+    # Browsers read "/\\host" and "//host" as another site, while a check may take it for a path of this one.
+    ("foreign_host",
+     re.compile(r"(?:^|=)(?:https?:)?(?:/\\|\\/)[/\\]{0,3}(?:[\w-]{1,63}\.){1,4}[a-z]{2,12}(?:[/\\?\#&\s]|$)"
+                r"|^//(?:[\w-]{1,63}\.){1,4}(?!(?:php\d?|html?|js|css|aspx?|jspx?|png|jpe?g|gif|svg|ico|txt|xml|json|map|zip|gz|pdf|do|cgi)(?:[/?\#]|$))[a-z]{2,12}(?:/?$|/(?:%|\.\.))"),
+     Severity.MEDIUM, "Address of another site, written so that it passes for a path."),
 ]
 
 _CRLF = [
@@ -939,6 +966,7 @@ _CLASSES: List[Tuple[str, list]] = [
     ("jndi", _JNDI),
     ("xxe", _XXE),
     ("ssrf", _SSRF),
+    ("redirect", _REDIRECT),
     ("crlf", _CRLF),
     ("deser", _DESER),
     ("proto", _PROTO),
@@ -987,7 +1015,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "js_breakout": [("( `", "' \" eval", "alert confirm prompt eval fetch import print")],
     "shell_metachars": [("; | & =` =~`",)],
     "newline_command": [("LF CR",)],
-    "command_substitution": [("$( `",)],
+    "command_substitution": [("$( `",), (), ("$( `", "id whoami uname ifconfig")],
     "shell_expansion": [("$ifs ${ifs ()",)],
     "split_command": [("' \" \\ $@",)],
     "shell_glob": [("/", "? * [")],
@@ -1004,7 +1032,11 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
         ("etc/ etc\\ .ini /proc/ windows/ windows\\ .ssh/ .aws/ web-inf/",),
         (".git/ .svn/ .env .htaccess .htpasswd .bash_history /etc/ /proc/ /root/ /var/ /usr/local/",),
         ("/proc/ /sys/",)],
-    "private_file": [(".s .a .g .k .d .c .w .z .v .i .n .p .m .r .j wp-",)],
+    "private_file": [(".s .a .g .k .d .c .w .z .v .i .n .p .m .r .j wp-",), ("wp-config web.config appsettings /@fs/",)],
+    "path_climb": [("/..",)],
+    "dom_proof": [("document.", "alert confirm prompt")],
+    "foreign_host": [("/\\ \\/ //", ".")],
+    "callback_host": [("oast interact.sh burpcollaborator dnslog ceye.io requestbin bxss.me xss.ht",)],
     "remote_include": [("=", "://", ".")],
     "stream_wrapper": [(":// data:text/plain",),
         ("ssh2.",)],
@@ -1170,6 +1202,25 @@ def _text(value) -> str:
 
 # Nothing in here can start an attack, so such a field needs no scan of its own.
 _HARMLESS = re.compile(r"[\w.,:/@+-]*")
+# Text that a site hands around in Base64 can carry an attack past everything that looks at the request.
+_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{16,20000}={0,2}")
+_URL_SAFE = str.maketrans("-_", "+/")
+_READABLE = re.compile(r"[\t\r\n -~]+")
+
+
+def _from_base64(value: str) -> str:
+    """The text inside a Base64 value; "" if it is no such value or holds no plain text."""
+    value = unquote(value) if "%" in value else value.replace(" ", "+")
+    if not _BASE64.fullmatch(value):
+        return ""
+    value = value.rstrip("=").translate(_URL_SAFE)
+    try:
+        text = base64.b64decode(value + "=" * (-len(value) % 4)).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    return text if _READABLE.fullmatch(text) else ""
+
+
 # Upload scripts of many sites take the name of the file from such a header.
 _FILENAME_HEADER = re.compile(r"x[-_.]file[-_.]?name", re.IGNORECASE)
 
@@ -1205,9 +1256,11 @@ def _with_fields(whole: str, values: List[str], where: str) -> List[Finding]:
     starts, and a quote in an earlier field must not hide an attack in a later one."""
     best = {(f.category, f.technique): f for f in scan_payload(whole, where)}
     for value in dict.fromkeys(values):
-        if _HARMLESS.fullmatch(value):
+        inside = _from_base64(value)
+        if _HARMLESS.fullmatch(value) and not inside:
             continue
-        for f in _scan_classes(value, where):
+        hidden = [f for f in _scan_classes(inside, where) if f.severity >= Severity.MEDIUM] if inside else []
+        for f in _scan_classes(value, where) + hidden:
             known = best.get((f.category, f.technique))
             if known is None or f.severity > known.severity:
                 best[(f.category, f.technique)] = f

@@ -162,6 +162,42 @@ not change. Values per second on the bundled corpus fell by 9 to 15%.
 
 These paragraphs were drawn anew, so compare the rows only with themselves.
 
+### Requests of the Nuclei scanner
+
+[nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) (`243ea17`) describes what a widely used
+scanner sends. `benchmarks/nuclei.py` reads the requests out of the templates and passes them to the detector as text;
+nothing is sent. A template is found if one of its requests raises anything at `MEDIUM` or above. "Log" is what an
+access log holds; "request" adds headers and body. The hash of the template's ID splits them in two. Only misses of the
+first half were read while the signatures were written, and the other half was scored once before and once after.
+No template was copied into this project.
+
+```bash
+python -m benchmarks.nuclei path/to/nuclei-templates --split holdout      # needs PyYAML
+```
+
+| Templates tagged | n, unseen half | log, before → after | request, before → after |
+|---|---:|---:|---:|
+| `xss` | 627 | 72.9% → 76.6% | 90.1% → 94.4% |
+| `rce` | 509 | 14.5% → 16.5% | 54.2% → 63.3% |
+| `lfi` | 482 | 74.5% → 76.3% | 86.5% → 88.6% |
+| `sqli` | 244 | 21.7% → 21.7% | 48.4% → 48.4% |
+| `ssrf` | 116 | 3.4% → 44.8% | 6.0% → 79.3% |
+| `redirect` | 91 | 0% → 83.5% | 0% → 93.4% |
+| `xxe` | 23 | 8.7% → 8.7% | 82.6% → 82.6% |
+| `ssti` | 17 | 29.4% → 29.4% | 35.3% → 35.3% |
+| `crlf` | 6 | 66.7% → 66.7% | 66.7% → 66.7% |
+| **All, unseen half** | 2115 | 45.3% → **53.1%** | 66.8% → **78.7%** |
+| All, half that was read | 2099 | 47.0% → 53.9% | 68.6% → 78.8% |
+
+Much of the gain for `ssrf` and `redirect` comes from the names of the callback services and from the way the templates
+write another site's address. An attacker with a domain of their own, or `?next=https://…`, is not noticed: ordinary
+sites use such links too. SQL injection did not improve. Templates without any of these tags mostly ask for a login page
+or a version, and at most a few percent of those are found; such requests say nothing by themselves.
+Values that a template computes were replaced by plain words, so some requests look tamer here than in reality.
+
+On the benign sets of the table above, two paragraphs of the Turkish JavaScript tutorial are new, both with
+`alert(document.cookie)` in the code (1.14% → 1.18%). The others and the bundled corpus did not change.
+
 ### Speed
 
 On the bundled holdout about 47,000 → 16,000 values per second on one
