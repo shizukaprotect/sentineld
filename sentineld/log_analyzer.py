@@ -319,8 +319,9 @@ class LogAnalyzer:
         if ev.time is None:
             return []
         st.times.append(ev.time)
-        cutoff = ev.time.timestamp() - self.burst_window
-        while st.times and st.times[0].timestamp() < cutoff:
+        now = ev.time.timestamp()
+        # abs(): joined logs jump back in time, and what came before that is no part of this window.
+        while st.times and abs(now - st.times[0].timestamp()) > self.burst_window:
             st.times.popleft()
         if len(st.times) < self.burst_threshold or ev.ip in self._emitted_burst:
             return []

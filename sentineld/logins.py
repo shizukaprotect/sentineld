@@ -94,14 +94,15 @@ class LoginWatch:
     def _client(self, kind: _Kind, ip: str, now: float) -> _Client:
         while kind.clients:
             oldest = next(iter(kind.clients))
-            if now - kind.clients[oldest].seen <= self.window and (
+            # abs(): joined logs jump back in time.
+            if abs(now - kind.clients[oldest].seen) <= self.window and (
                     ip in kind.clients or len(kind.clients) < self.max_clients):
                 break
             self._drop(kind, oldest)
         client = kind.clients.get(ip)
         if client is None:
             client = kind.clients[ip] = _Client(deque(maxlen=self.failures))
-        client.seen = max(client.seen, now)
+        client.seen = now
         kind.clients.move_to_end(ip)
         return client
 
@@ -113,7 +114,7 @@ class LoginWatch:
 
     def _one(self, client: _Client) -> int:
         enough = (len(client.refused) == self.failures
-                  and client.refused[-1] - client.refused[0] <= self.window)
+                  and max(client.refused) - min(client.refused) <= self.window)
         new, client.reported = enough and not client.reported, enough
         return len(client.refused) if new else 0
 
