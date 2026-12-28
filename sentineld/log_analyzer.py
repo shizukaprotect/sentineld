@@ -14,7 +14,8 @@ It flags five things, and whatever rules of your own you add:
   4. Enumeration spread      : a single IP touching many distinct paths and
                                generating lots of 404s (fuzzing/brute-forcing).
   5. Password guessing       : refused logins piling up from one address, or
-                               from many addresses at once, over hours.
+                               from many addresses at once, over hours. Where the
+                               status does not say so, answers that look like refusals.
 
 Everything is computed from logs you already have. No network traffic is
 generated.
@@ -27,7 +28,7 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList
@@ -35,7 +36,8 @@ from .log_formats import (
     Network, W3CReader, client_address, is_heading, parse_balancer, parse_json, parse_networks, parse_time,
     split_balancer_request, split_request,
 )
-from .logins import LoginWatch
+from .login_answers import AnswerWatch
+from .logins import LoginWatch, outcome
 from .period import Period
 from .scoring import DEFAULT_SENSITIVITY, check_settings, score_findings
 from .sigma import Rule
@@ -220,6 +222,8 @@ class LogAnalyzer:
         self._w3c = W3CReader()
         self._ml = ml
         self._logins = LoginWatch(login_window_seconds, login_failures)
+        self._answers = AnswerWatch(login_window_seconds, login_failures)
+        self._late_ignored: Set[Tuple[str, str]] = set()         # already counted as ignored
         self._state: dict[str, _IpState] = defaultdict(
             lambda: _IpState(deque(maxlen=max(1, self.burst_threshold))))
         self._emitted_burst: set[str] = set()
@@ -372,7 +376,30 @@ class LogAnalyzer:
                                f"{addresses} addresses were refused a login within {hours} and hardly any got in — "
                                "guessing spread over many addresses.",
                                where="aggregate", evidence=ev.path[:120]))
+        return new + self._check_login_answers(ev, (tries, addresses))
+
+    def _check_login_answers(self, ev: LogEvent, reported: Tuple[int, int]) -> List[Finding]:
+        """Guessing that the status does not show, or that is slow (see :mod:`sentineld.login_answers`)."""
+        if ev.time is None:
+            return []
+        new, result = [], outcome(ev.method, ev.path, ev.status)
+        for g in self._answers.feed(ev.ip, ev.time.timestamp(), ev.method, ev.path, ev.status, ev.size, ev.ua or "",
+                                    result is not None and result[1], reported):
+            if g.addresses:
+                new.append(Finding("auth", "likely_credential_spray", g.severity, g.text, where="aggregate", evidence=ev.path[:120]))
+            else:
+                new.append(self._find(ev, "auth", "likely_password_guessing", g.severity, f"{ev.ip}: {g.text}"))
         return new
+
+    def late_logins(self) -> List[Finding]:
+        """Password guessing that only what came later in the log gives away."""
+        found = [Finding("auth", "likely_password_guessing", g.severity, f"{ip}: {g.text}", where=ip, evidence=page[:120], tags=[f"ip:{ip}"]) if ip
+                 else Finding("auth", "likely_credential_spray", g.severity, g.text, where="aggregate", evidence=page[:120])
+                 for ip, page, g in self._answers.late()]
+        fresh = [f for f in found if (f.technique, f.where) not in self._late_ignored]
+        kept = self._ignore.keep(fresh) if self._ignore and fresh else fresh
+        self._late_ignored.update((f.technique, f.where) for f in fresh if f not in kept)
+        return kept
 
     # -- reporting --------------------------------------------------------- #
 
@@ -390,6 +417,7 @@ class LogAnalyzer:
         report = list(unique.values())
         for ip in self._state:
             report += self.aggregates(ip)
+        report += self.late_logins()
         report.sort(key=lambda f: f.severity, reverse=True)
         return report
 
@@ -417,8 +445,8 @@ class LogAnalyzer:
         return kept
 
     def forget(self, ip: str) -> None:
-        """Drop what is remembered about an address, except its refused logins: these
-        have a window of their own, since slow guessing is mostly silence."""
+        """Drop what is remembered about an address, except its logins: these
+        have windows of their own, since slow guessing is mostly silence."""
         self._state.pop(ip, None)
         self._emitted_burst.discard(ip)
 

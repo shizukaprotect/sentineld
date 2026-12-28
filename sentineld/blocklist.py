@@ -47,6 +47,8 @@ class _Seen:
     kinds: Counter = field(default_factory=Counter)
     public: bool = True
     guessing: Optional[int] = None      # the hour in which it was caught guessing passwords
+    likely: Optional[int] = None        # or in which its logins looked like that
+    unsure: Optional[int] = None        # or in which they may as well have been a harmless program's
 
 
 def _parse(text: str) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
@@ -72,7 +74,8 @@ class Blocklist:
 
     *strikes* attacks within the last *within* hours of the log list an address, if they are at least
     *share* of its requests. The first block is suggested for an hour, and each further attack doubles
-    that, up to *longest* hours. Too many refused logins list an address by themselves.
+    that, up to *longest* hours. Too many refused logins list an address by themselves, also if it only
+    looks as if they were refused.
     """
 
     def __init__(self, strikes: int = 3, share: float = 0.1, within: int = 24, longest: int = 168,
@@ -120,6 +123,26 @@ class Blocklist:
             seen.kinds.update(attacks)
         if any(f.technique == "password_guessing" for f in findings):
             seen.guessing = hour
+        self._see_likely(seen, findings, hour)
+
+    @staticmethod
+    def _see_likely(seen: _Seen, findings: List[Finding], hour: int) -> None:
+        for f in findings:
+            if f.technique == "likely_password_guessing":
+                if f.severity >= Severity.MEDIUM:
+                    seen.likely = hour
+                else:
+                    seen.unsure = hour
+
+    def _see_late(self) -> None:
+        for f in self.analyzer.late_logins():
+            network = network_of(f.where)
+            seen = self._seen.get(network) if network else None
+            if seen:
+                self._see_likely(seen, [f], max(seen.requests))
+
+    def _is_recent(self, hour: Optional[int]) -> bool:
+        return hour is not None and self._recent(Counter([hour])) > 0
 
     def _recent(self, hours: Counter) -> int:
         """Requests without a time cannot be called old, so they count."""
@@ -127,17 +150,21 @@ class Blocklist:
         return sum(n for hour, n in hours.items() if hour < 0 or hour > since)
 
     def _judge(self) -> Iterable[Union[Entry, Held]]:
+        self._see_late()
         everything = sum(self._recent(s.requests) for s in self._seen.values())
         for network, seen in self._seen.items():
             attacks, requests = self._recent(seen.attacks), self._recent(seen.requests)
-            guessing = seen.guessing is not None and self._recent(Counter([seen.guessing])) > 0
+            guessed, likely = self._is_recent(seen.guessing), self._is_recent(seen.likely)
+            guessing = guessed or likely
             if attacks < self.strikes and not guessing:
+                if self._is_recent(seen.unsure):
+                    yield Held(network, "logs in again and again like password guessing, or like a program such as a monitoring check")
                 continue
             reason = self._spared(network, seen.public, attacks, requests, everything, guessing)
             if reason:
                 yield Held(network, reason)
                 continue
-            kinds = [kind for kind, _ in seen.kinds.most_common()] + ["password guessing"] * guessing
+            kinds = [kind for kind, _ in seen.kinds.most_common()] + (["password guessing"] if guessed else ["likely password guessing"] * likely)
             doubled = min(max(attacks - self.strikes, 0), 20)
             yield Entry(network, attacks, requests, kinds, min(2 ** doubled, self.longest))
 

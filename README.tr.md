@@ -203,6 +203,13 @@ uydurabilir.
 Reddedilen girişler 6 saat boyunca toplanır: tek adresten 20 tanesi `password_guessing`, neredeyse hiçbiri giremeyen
 20 adres `credential_spray` olur. `--login-window` ve `--login-failures` ile değiştirilir.
 
+Birçok site yanlış parolaya 200 ile yanıt verir ya da ziyaretçiyi giriş sayfasına geri yollar. O zaman girişin başarılı olup olmadığı
+logda yazmaz; sentineld bunu kendisi çıkarır ve adında da belli eder: `likely_password_guessing` ve `likely_credential_spray`
+(olası parola denemesi). Yanıt, giriş sayfası yeniden gösterildiyse, durum kodu 400, 422 veya 429 ise ya da aynı boyutta yanıt alan
+diğer ziyaretçiler yeniden denerken girebilenler başka sayfalara geçtiyse ret sayılır. Hiç başka sayfa açmadan durmadan giriş yapan
+adres de göze batar. Denemeler 14 gün boyunca toplanır; böylece günde birkaç deneme de, 401 ile yanıtlansa bile, fark edilir.
+Denemeler, izleme servisi gibi kendi programından da geliyor olabilirse uyarı `LOW` olur.
+
 ### Engellenecek adreslerin listesi
 
 ```sh
@@ -417,8 +424,11 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
 - **Kaçırır ve yanlış alarm verir.** Temiz rapor güvenlik kanıtı değildir. Bir eğitim yazısındaki saldırı örneği de
   saldırı gibi görünür.
 - **Değerler tek dosya içinde izlenir,** `correlator` da isteği takip etmez, türe göre eşleştirir.
-- **Loglar:** AWS yük dengeleyicileri yönlendiren adresi (Referer) kaydetmez. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
-  ayrıca) anlaşılır; yanlış parolaya 200 dönen sitede görünmez. 6 saatte 20'den az deneme fark edilmez.
+- **Loglar:** AWS yük dengeleyicileri yönlendiren adresi (Referer) kaydetmez. Parola denemesi yalnızca 401 veya 403
+  durum kodundan (bir de WordPress'te) kesin anlaşılır; diğer sitelerde belirtilerden çıkarılır ve bu, yalnızca yapay trafikle
+  sınandı. 14 günde 20'den az deneme fark edilmez; çok sayıda gerçek girişin arasına, birçok adrese seyrekçe yayılan denemeler de öyle.
+  Doğru ve yanlış parolaya aynı durum kodu ve boyutla yanıt veren sitede, her denemeden sonra bir sayfa açan saldırgan ziyaretçiye
+  benzer. `/graphql` gibi ortak bir adrese yapılan giriş, ancak URL'de adı geçiyorsa görülür.
 - **Yanıtlar:** yalnızca yaygın diller ve veritabanları tanınır, kod örneği içindeki sızıntı `LOW` sayılır.
 - **Bilinen açıklar** için kesin sürüm ve `--advisories` ile vereceğin OSV dosyaları gerekir.
 - **Atlananlar:** 1 MB'tan büyük dosyalar ve `node_modules`, `vendor`, `build`, `dist` gibi klasörler.

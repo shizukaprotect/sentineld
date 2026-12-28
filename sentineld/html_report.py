@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from .log_analyzer import LogEvent
+from .login_answers import login_page
 from .logins import outcome
 from .report_text import CLASSES, CSS, LANGUAGES, MONTHS, OTHER, SIGNS, TEXT, UNITS
 from .signatures import Finding, Severity
@@ -62,6 +63,7 @@ class _Address:
     refused: Counter = field(default_factory=Counter)       # kind of login page -> refused logins
     accepted: int = 0           # after a refused one
     guessed: bool = False
+    likely: str = ""            # the login page, if it looks as if passwords were guessed there
 
     @property
     def refusals(self) -> int:
@@ -117,6 +119,8 @@ class Report:
         self._signs: Counter = Counter()
         self._pages: Dict[str, _Page] = {}
         self._first: Dict[Tuple[str, str, str], _First] = {}
+        self._logins_sent: Dict[str, Counter] = {}  # address -> first digit of the status -> logins
+        self._likely_spray = ""
         self._rough = self._spray = False
         self._start: Optional[datetime] = None
         self._end: Optional[datetime] = None
@@ -133,6 +137,7 @@ class Report:
         self.weak += bool(findings) and not strong
         self._see_time(ev.time, bool(attacks))
         self._see_login(ev)
+        self._see_likely(strong)
         for f in strong:
             if f.category not in _NO_ATTACK:
                 continue
@@ -148,9 +153,18 @@ class Report:
 
     def add_totals(self, findings: Iterable[Finding]) -> None:
         """What only shows at the end of a log, from :meth:`~sentineld.LogAnalyzer.summary`."""
+        findings = list(findings)
+        self._see_likely([f for f in findings if f.severity >= self.level])
         for f in findings:
             if f.technique in ("path_enumeration", "fuzzing_404s") and f.severity >= self.level and f.evidence in self._requests:
                 self._addresses.setdefault(f.evidence, _Address()).signs.add(f.technique)
+
+    def _see_likely(self, findings: Iterable[Finding]) -> None:
+        for f in findings:
+            if f.technique == "likely_credential_spray":
+                self._likely_spray = f.evidence
+            elif f.technique == "likely_password_guessing":
+                self._addresses.setdefault(f.where, _Address()).likely = f.evidence
 
     def _address(self, ev: LogEvent) -> _Address:
         address = self._addresses.setdefault(ev.ip, _Address())
@@ -160,6 +174,8 @@ class Report:
         return address
 
     def _see_login(self, ev: LogEvent) -> None:
+        if ev.method.upper() == "POST" and login_page(ev.path):
+            self._logins_sent.setdefault(ev.ip, Counter())[ev.status // 100] += 1
         result = None if ev.challenge else outcome(ev.method, ev.path, ev.status)
         if result is None:
             return
@@ -371,7 +387,7 @@ class _Writer:
         succeeded = r._answers[2]
         if r.attacks:
             state, key, more = ("bad", "attacks", t["success"]) if succeeded else ("", "attacks", t["no_success"])
-        elif r._addresses and (r._signs or r._spray or any(a.guessed or a.signs for a in r._addresses.values())):
+        elif r._addresses and (r._signs or r._spray or r._likely_spray or any(a.guessed or a.likely or a.signs for a in r._addresses.values())):
             state, key, more = "", "signs", ""
         else:
             state, key, more = ("good", "clean", "") if r._requests else ("", "empty", "")
@@ -457,7 +473,8 @@ class _Writer:
     def _logins(self) -> str:
         t = self.t
         guessed = sorted(((ip, a) for ip, a in self.r._addresses.items() if a.guessed), key=lambda p: (-p[1].accepted, -p[1].refusals))
-        if not guessed and not self.r._spray:
+        likely = self._likely_logins()
+        if not (guessed or likely or self.r._spray):
             return ""
         out = f'<section>{self._head("login_head")}'
         if guessed:
@@ -467,7 +484,20 @@ class _Writer:
             out += f'<p>{t["login"]}</p>\n' + self._table([t["address"], t["refused"], t["accepted"], t["seen"]], rows)
         if self.r._spray:
             out += f'<p>{t["spray"].format(self._count(sum(a.refusals > 0 for a in self.r._addresses.values())))}</p>\n'
-        return f'{out}<p><b>{t["do"]}</b> {t["login_do"]}</p></section>\n'
+        return f'{out}{likely}<p><b>{t["do"]}</b> {t["login_do"]}</p></section>\n'
+
+    def _likely_logins(self) -> str:
+        """Guessing that was concluded, not read from the status."""
+        t, out = self.t, ""
+        found = [(ip, a.likely, self.r._logins_sent.get(ip, Counter())) for ip, a in self.r._addresses.items() if a.likely and not a.guessed]
+        if found:
+            found.sort(key=lambda p: -sum(p[2].values()))
+            out = f'<p>{t["likely"]}</p>\n' + self._table(
+                [t["address"], t["page"], t["login_tries"], t["answers"]],
+                [(self._ip(ip), self._code(page), self._count(sum(n.values())), self._answers(n)) for ip, page, n in found[:_ROWS]])
+        if self.r._likely_spray:
+            out += f'<p>{t["likely_spray"].format(self._code(self.r._likely_spray))}</p>\n'
+        return out
 
     def _signs(self) -> str:
         addresses = Counter(sign for a in self.r._addresses.values() for sign in a.signs)

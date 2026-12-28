@@ -15,6 +15,10 @@
   once a minute. Counts and kinds of attack are sent, addresses only with `--notify-addresses`, and nothing from the log's text.
 - Logs joined out of order, such as `cat access.log access.log.1 | sentineld logs -`, no longer make requests of different
   hours or days look like a burst or like password guessing.
+- Password guessing is also noticed where a wrong password is answered with 200, 400, 422 or 429, or with a redirect back to the login
+  page: `likely_password_guessing` and `likely_credential_spray`, MEDIUM, or LOW if a program such as a monitoring check would look
+  the same. The outcome is concluded from the answers and from what visitors do next. `block` lists the address at MEDIUM.
+- Slow password guessing is noticed from 20 tries in 14 days, also where it is answered with 401 or 403.
 - `logs` and `block` read several logs as one, in the order of time, also rotated and compressed ones (gzip, bzip2, xz):
   `sentineld logs access.log*`. What a damaged or endless file left out is reported, with exit code 2. In Python: `LogFiles`.
 - `block` no longer warns about the unused end of a log that IIS is still writing.
