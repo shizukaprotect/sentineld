@@ -923,6 +923,37 @@ _CMDI = [
      Severity.MEDIUM, "Program option that reads or writes a file of the server."),
 ]
 
+# Source code of the application's own language, given where a value was expected.
+_CODE = [
+    ("code_injection",
+     re.compile(r"\b__import__\s?\(\s?['\"(]|(?:\(\)|\[\]|''|\"\"|\{\})\.__class__\b|__class__\.__(?:bases?|mro)__"
+                r"|\$?\{\s?\$\{\s?@?\w{1,40}\s?\(|\$\{@\w{1,40}\s?\("
+                r"|\b(?:system|eval|assert|include|require|(?:include|require)_once|exec|passthru|shell_exec|popen|file_put_contents|unserialize)[\s(@]{1,4}\$_(?:get|post|request|cookie|server)\b"
+                r"|\$_(?:get|post|request|cookie|server)\s?\[[^\]\[]{1,40}\]\s?\("
+                r"|\b(?:array_(?:map|filter|walk|reduce)|u[ak]?sort|register_shutdown_function|register_tick_function|iterator_apply|ob_start|forward_static_call)\s?\([^()]{0,60}['\"](?:system|exec|passthru|shell_exec|assert|phpinfo|popen)['\"]"
+                r"|\bchr\s?\(\s?\d{1,3}\s?\)\s?\.\s?chr\s?\(|\d\]\(\s?['\"]?(?:ls|id|uname|whoami|pwd)\b[^()]{0,40}\)|\)\(\s?['\"](?:ls|id|uname|whoami|pwd|cat)\b[^()]{0,40}\)"
+                r"|^[^'\"]{0,300}['\"][\s)\]}.;+]{1,8}@?(?:" + _PHP_CALL + r"|phpinfo|var_dump|print_r|die|require)\s?\("
+                r"|(?:^|[\s?&=])-d\s?\+?(?:allow_url_(?:include|fopen)|auto_(?:prepend|append)_file|disable_functions|open_basedir|cgi\.force_redirect)\b"
+                r"|\bconstructor\.constructor\s?\(|\.constructor\s?\(\s?['\"]\s?return\b|(?:^|[=;'\"])\s?function\s?\(\s?['\"]\s?return\b"
+                r"|['\"]\.execute\s?\(\s?\)|@(?:grabconfig|grabresolver|asttest)\s?\(|<%\s?(?:eval|execute(?:global)?)[\s(]+request\b"
+                r"|<!--\s?\#\s?(?:(?:exec|include|echo|config|fsize|flastmod)\s\w{1,20}\s?=|printenv\b)|<esi:(?:include|inline|vars|assign|eval|debug|try|choose)\b"
+                r"|(?:^|=)\s?[=+@-][^|\r\n]{0,60}\|\s?'[^']{1,80}'\s?![a-z]{1,3}\d"),
+     Severity.HIGH, "Program code that the application would have to run."),
+    ("code_injection",
+     re.compile(r"\bsubprocess\.(?:popen|check_output|check_call|call|run|getoutput)\s?\(|\bopen\s?\(\s?['\"]/(?:etc|proc|var|home|root)/|(?:^|=)globals\s?\(\s?\)\s?\["
+                r"|(?:^|[=;'\"(.{])\s?@?(?:print|echo|die|exit|var_dump|print_r|printf|exit)[\s(@]{1,3}(?:(?:md5|sha1|phpinfo|getenv|file_get_contents|system|shell_exec|passthru|php_uname|phpversion"
+                r"|getcwd|get_current_user|scandir|ini_get|chr|call_user_func)\s?\(|`|\$_(?:get|post|request|cookie|server)\b)"
+                r"|(?:^|[=;])\s?(?:include|require)(?:_once)?[\s(]+['\"](?:/(?:etc|proc|tmp|var)/|https?:|ftp:|php:|data:)"
+                r"|\b(?:kernel\.(?:system|exec|spawn|open)|io\.popen|os\.execute|loadstring)\s?[('\"]|(?:^|=)%x[({|]\w"
+                r"|^(?:global\.)?process\.(?:env|exit|cwd|kill|pid|version)\b[\w.]{0,60}(?:\([^()]{0,20}\))?\s?;?\s?$"
+                r"|(?:^|[=;('\"])\s?require\s?\(\s?['\"](?:node:)?(?:fs|os|net|vm|http|dns)['\"]\s?\)\s?\.\s?\w"
+                r"|^(?:while|for)\s?\(\s?(?:;;|[!+-]{0,3}[\w\[\]'\"`]{1,12}|new date)\s?\)\s?(?:;|\{\s?\}|$)"
+                r"|\bgroovy\.(?:lang|util)\.\w|\bgroovyshell\b|<%@\s?(?:page|import|language|webhandler)\b|(?:^|[=;'\"(])\s?response\.write\s?\(\s?[\d'\"(]"
+                r"|\bsystem\.diagnostics\.process\b|<cf(?:execute|script|file|query|http|output)\b"
+                r"|^=(?:hyperlink|importxml|importdata|importhtml|importfeed|webservice)\s?\(\s?['\"]"),
+     Severity.MEDIUM, "Program code given as a value."),
+]
+
 _SEP = r"(?:[/\\]|0x2f|0x5c){1,4}"
 # One step up, also with something between dots and separator that a decoder drops.
 _UP = r"(?:(?:\.|0x2e){2,4}[; \x01-\x1f]{0,2}" + _SEP + r"(?:\." + _SEP + r")?)"
@@ -1065,6 +1096,34 @@ _SSTI = [
      "Perl expression interpolated into a string."),
     ("template_expr", re.compile(r"(?:^|=)[^@]{0,40}@\{\s?\[[^\[\]]{1,80}\]\s?\}"), Severity.MEDIUM,
      "Perl expression interpolated into a string."),
+    # Objects and functions that no placeholder in a mail or page needs. {{ user.name }},
+    # ${param.x} and {{ config('app.name') }} stay LOW.
+    ("template_object",
+     re.compile(r"\{\{[^{}]{0,120}?(?:\bsettings\.(?:secret_key|databases|debug)|\bconfig\[|\bapp\.request\.server\b"
+                r"|\|\s?(?:map|sort|reduce|filter|find)\s?\([^(){}]{0,40}['\"](?:system|exec|passthru|shell_exec|popen|assert|phpinfo|call_user_func)['\"]"
+                r"|\bfile_excerpt\b|['\"]__?[a-z]{1,12}['\"]\s?[+~]?\s?['\"][a-z]{1,12}_{1,2}['\"]|\brange\s?\(\s?\d{7,}|['\"]%c['\"]\s?%|\bclass\.protectiondomain\b)"
+                r"|(?:\{\{|\{!!|\{%|<%|#\{|@\{|\$\{)[-=\s]{0,3}(?:system|shell_exec|passthru|popen|proc_open|phpinfo|exec|eval)\s?\("
+                r"|(?:\{\{|\{%|<%|[#$]\{)[^{}<>]{0,60}?\b(?:global|globalthis|root|this)\.process\b"
+                r"|<%[-=\s]{0,3}(?:`|%x|(?:file|io|dir|kernel|open3|pty)\.(?:open|read|popen|entries|glob|readlines|new|exec|system|spawn|capture\w{0,4})|(?:eval|execute(?:global)?)[\s(]+request\b)"
+                r"|#\{\s?(?:`|%x|(?:file|io|dir|kernel|open3)\.(?:open|read|popen|entries|glob|readlines|exec|system|spawn))"
+                r"|\{%-?\s?(?:for\s\w{1,20}(?:\s?,\s?\w{1,20})?\sin\sconfig\b|import\s(?:subprocess|sys|socket)\b|(?:include|extends)\s?['\"]/(?:etc|proc|var|tmp)/)"
+                r"|\{(?:self::|smarty_internal_\w{1,40}::|\$smarty\.template_object\b)|\{\s?(?:include|fetch)\s(?:file=)?['\"]?/(?:etc|proc|var|tmp)/"
+                r"|\bt\((?:org|javax|com|sun|java)\.\w|__\$\{[^{}]{0,200}\}__|[$#*%]\{[^{}]{0,60}(?:''|\"\")\.(?:get)?class\b"
+                r"|[$#*%]\{[^{}]{0,60}\bclass\.(?:getresource|forname|classloader|protectiondomain)\b|#context\["
+                r"|(?<![\w.])@(?:javax?|org|com|ognl|sun)\.[\w.$]{3,100}@\w"
+                r"|\$\{[^{}]{0,80}\?(?:api|eval|interpret|new)\b|<#(?:include|import)\s?['\"]/|[<\[]#\w{1,12}\s[^<>]{0,60}\.data_model\b"
+                r"|#(?:include|parse)\s?\(\s?['\"]/|#evaluate\s?\(\s?['\"$]|\$\w{1,20}\.(?:getclass\s?\(|class\.(?:forname|inspect|getresource)\b|getservletcontext\b)"
+                r"|@\(?\s?(?:system|microsoft)\.(?:\w{1,30}\.){1,4}\w{1,30}\s?\(|<g:evaluate\b|\bxmlns:\w{1,12}\s?=\s?['\"]jelly\b"),
+     Severity.HIGH, "Template expression reaching for the server's objects, files or commands."),
+    ("template_object",
+     re.compile(r"\{\{\s?(?:\d{1,10}\s\d{1,10}\s?\}\}|_context\s?[|}]|dump\s?\(|`[^`{}]{1,100}`\s?\}\}|request\.(?:args|environ|values|form|cookies|headers|files)\b)"
+                r"|(?:^|=)\s?(?:~?\{|\[[=%])\s?\d{1,10}\s?\*\s?\d{1,10}\s?(?:\}|%?\])|\{%-?\s?(?:print\b|if\s['\"]?\d{1,10}['\"]?\s?(?:==|[*<>])\s?['\"]?\d)"
+                r"|\{\$smarty\.(?:version|const|server|env|current_dir)\b|\{expression\s?=\s?['\"]"
+                r"|[$#%]\{\s?(?:(?:application|session|request|page)scope\b|pagecontext\b|facescontext\b|session\.(?:setattribute|getservletcontext)\b|os\.(?:environ|popen|system|listdir)"
+                r"|self\.(?:module|template|context)\b|\.(?:version|data_model|globals|vars|main|template_name|current_template_name)\b|open\s?\(\s?['\"])"
+                r"|\[#(?:assign|include|import|list|macro)\s|#foreach\s?\(\s?\$\w|@\{\s?(?:var|string|int)\s\w{1,30}\s?=|<%-?\s?import\s\w|<jsp:(?:include|forward|usebean|setproperty|scriptlet|expression)\b"
+                r"|\[%-?\s?(?:perl|rawperl|(?:use|include|process|insert)\s[\w/.'\"-]{1,60}\s?-?%\])|@php\b[^@]{1,200}@endphp\b"),
+     Severity.MEDIUM, "Template expression that asks for the engine's own objects."),
     ("template_expr", _Seq(r"\{\{", r"\}\}"), Severity.LOW, "Template placeholder."),
     ("template_expr", _Seq(r"\$\{", r"\}"), Severity.LOW, "Template placeholder."),
     ("template_expr", _Seq(r"<%=", r"%>"), Severity.LOW, "Template placeholder."),
@@ -1194,7 +1253,7 @@ _CLASSES: List[Tuple[str, list]] = [
     ("nosql", _NOSQL),
     ("ldap", _LDAP),
     ("xss", _XSS),
-    ("cmdi", _CMDI),
+    ("cmdi", _CMDI + _CODE),
     ("traversal", _TRAVERSAL),
     ("ssti", _SSTI),
     ("jndi", _JNDI),
@@ -1296,6 +1355,12 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "stream_wrapper": [(":// data:text/plain base64,pd data:application",),
         ("ssh2.",), ("file: jar: classpath unix:",)],
     "template_expr": [("{ <% @( <# ?new() #set .__ #_memberaccess t(java.",), ("@{",), ("@{", "["), ("{{", "}}"), ("${", "}"), ("<%=", "%>")],
+    "code_injection": [("__ ${ $_ system exec passthru assert phpinfo popen sockopen proc_open eval create_function call_user_func base64_decode gz rot13 _contents"
+                        " readfile show_source highlight_file curl_ unserialize move_uploaded_file ini_set putenv var_dump print_r die require chr ]( )("
+                        " allow_url_ auto_ disable_functions open_basedir cgi.force constructor function @grab @asttest <% <!-- <esi: |",),
+                       ("( ' \" process. ` $_ %x{ %x| <% <cf groovy system.diagnostics", "subprocess open globals print echo die exit var_dump include require kernel. os.execute"
+                        " loadstring %x process while for groovy <% response <cf hyperlink import webservice")],
+    "template_object": [("{ <% <# [# #include #parse #evaluate #context[ $ @ t(org t(java t(com t(sun <g: xmlns:",), ("{ [ <% #foreach <jsp: @php",)],
     "jndi_lookup": [("${ jndi:",)],
     "external_entity": [("<!entity <xi:include <!doctype",)],
     "internal_subset": [("[", "<!doctype")],

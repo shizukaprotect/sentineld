@@ -34,6 +34,10 @@
   conditions that compare a function, column or server variable with itself, `is null`, `between`, `in (…)`, `case when 4=4`, arithmetic
   after a quote (`'-0#`), and more system catalogues. New techniques: `heavy_query`, `quote_operator`; for NoSQL
   `query_operator` and `server_script`. A number followed by `'` is LOW.
+- More template expressions (`template_object`): Jinja, Twig, Smarty, ERB, Pug, Freemarker, Velocity, Spring, OGNL, Razor, Mako, Template
+  Toolkit and Jelly, when they reach for the server's objects, files or commands. `{{ user.name }}` stays LOW.
+- Program code as a value (`code_injection`): PHP, Python, JavaScript, Ruby, Groovy, Lua, ASP and ColdFusion, server-side and edge-side
+  includes, and formulas that start a program from a spreadsheet.
 
 ## 1.4.0
 

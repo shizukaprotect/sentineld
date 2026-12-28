@@ -126,6 +126,33 @@ not from the "test" half as above, and the MDN rows use `files/en-us/learn_web_d
 so compare these rows only with themselves. The public attack lists marked "test" were not
 measured again: which files and which half went into them was not recorded.
 
+### Templates and program code, after 1.4.0
+
+The public lists are PayloadsAllTheThings (`22a2a5f0`) and SecLists (`19ed1ea6`), both under the MIT licence: `Server Side Template
+Injection/Intruder/ssti.fuzz` and the files `template-engines-expression.txt` and `template-engines-special-vars.txt` in `Fuzzing`.
+Each distinct line is one value, and an even first byte of its SHA-256 puts it into the half that was read, an odd one into
+the unseen half. No value of either list is in this repository. The CRS and Nuclei halves are those of the sections about
+them. The signatures were finished first, then every unseen set was scored once with 1.4.0 and once with the change.
+
+| Set | n | found, 1.4.0 → after |
+|---|---:|---:|
+| Public lists, templates, unseen half | 101 | 53.5% → 56.4% |
+| Public lists, templates, half that was read | 93 | 57.0% → 59.1% |
+| CRS tests, Node.js, SSRF, templates, prototype pollution, unseen half | 130 | 46.9% → **56.2%** |
+| CRS tests, PHP, unseen half | 170 | 42.4% → 43.5% |
+| Nuclei `ssti`, unseen half, log | 17 | 29.4% → 29.4% |
+| Nuclei `ssti`, unseen half, request | 17 | 35.3% → 41.2% |
+| Nuclei `rce`, unseen half, log | 509 | 16.5% → 17.1% |
+| Nuclei `rce`, unseen half, request | 509 | 63.3% → **65.4%** |
+
+False positives: still none in the 19,304 HttpParams values and 1 of 103 in the bundled holdout. In 5,000 paragraphs of
+java-design-patterns, one JSP page is new (22 → 23); the Turkish JavaScript tutorial (64), You Don't Know JS (3) and php/doc-tr
+(12) did not change. These four texts were also used to narrow the signatures. The half that was read gained far more in
+Nuclei's `ssti` (64.7% → 82.4% of 17 requests) and the CRS tests for PHP (43.3% → 49.7%) than the unseen half did, which shows
+how much of such a gain is only knowing the examples. Many lines of the public lists are names of variables or comments.
+
+Values per second fell by 8 to 26%, depending on the text (processor time, median of 15 alternating rounds).
+
 ### OWASP CRS regression tests
 
 The [CRS](https://github.com/coreruleset/coreruleset) (`f6d2825`) has tests for each of its rules. They were run as
@@ -320,8 +347,10 @@ Values per second fell by 12 to 21%, depending on the text (processor time, medi
 - **Remote file inclusion** is noticed by the name of the parameter. `?page=http://…/x.php`, `?url=…` and an address without a file name are
   missed, because sharing links and statistics look identical. `?file=https://…/x.php` is flagged even if it is meant as a download.
 - Browser-specific historical XSS is not covered.
-- **SSTI recall fell** on the public list: a bare `{{ x }}` is now `LOW`, since
-  templates and mail-merge text use it.
+- **Templates.** A bare `{{ x }}`, also with a filter or a harmless function, is `LOW`, since templates and mail-merge
+  text use it. Names such as `settings.DEBUG` without the brackets around them are missed.
+- **Program code** is only noticed by calls and objects that say something. `alert(1)`, `print(x)`, `var_dump(4)` or a function
+  without arguments as a whole value are missed.
 - `LOW` findings still appear on ordinary text with code; filter at `MEDIUM` for alerts.
 
 ## Sources
