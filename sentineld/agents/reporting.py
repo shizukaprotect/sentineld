@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from ..signatures import Severity
 from .orchestrator import TeamReport
+from .python_flow import PATH_NOTE
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
 
@@ -97,7 +98,7 @@ def as_sarif(report: TeamReport, version: str) -> Dict[str, Any]:
     results = []
     for f in report.findings:
         rule = rules.setdefault(f.rule, {
-            "id": f.rule, "shortDescription": {"text": f.message[:200]},
+            "id": f.rule, "shortDescription": {"text": f.message.partition(PATH_NOTE)[0][:200]},
             "help": {"text": f.fix or f.message}, "properties": {"tags": [f.cwe] if f.cwe else []}})
         if f.severity in score and not f.rule.startswith("DEV-"):
             rule["properties"]["security-severity"] = max(

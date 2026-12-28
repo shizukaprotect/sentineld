@@ -304,7 +304,7 @@ sentineld agents run . --format sarif --output out.sarif # kod tarama araçları
 | Ekip | Ajan | Görevi |
 |---|---|---|
 | Güvenlik | `secrets` | Koda gömülü anahtar, token ve parolalar, hep maskeli gösterilir |
-| Güvenlik | `python-security` | Enjeksiyon, güvensiz deserialization, TLS ve zayıf kripto, sözdizimi ağacından |
+| Güvenlik | `python-security` | Enjeksiyon, güvensiz deserialization, TLS ve zayıf kripto, sözdizimi ağacından. İstek verisini dosyalar arasında izler |
 | Güvenlik | `polyglot-security` | JavaScript/TypeScript, PHP ve shell: istek girdisini tehlikeli çağrıya kadar izler |
 | Güvenlik | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
 | Güvenlik | `dependencies` | Sabitlenmemiş ve benzer adlı paketler; yerel OSV dosyalarından bilinen açıklar |
@@ -416,7 +416,11 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
   projenin kodunu çalıştırır; o kod sahte "geçti" raporu da üretebilir. Güvenmediğin kodda kullanma.
 - **Kaçırır ve yanlış alarm verir.** Temiz rapor güvenlik kanıtı değildir. Bir eğitim yazısındaki saldırı örneği de
   saldırı gibi görünür.
-- **Değerler tek dosya içinde izlenir,** `correlator` da isteği takip etmez, türe göre eşleştirir.
+- **Python'da istek verisi dosyadan dosyaya izlenir:** import'lar, fonksiyonlar ve metotlar üzerinden SQL'e, kabuk komutlarına,
+  `eval`'e ve güvensiz yüklemeye kadar; uyarı, verinin geçtiği yolu gösterir. Veritabanına, oturuma, global değişkene veya başka
+  bir metotta atanan özniteliğe yazılınca, `*args` ve `**kwargs` ile, geri çağrılarda ve fonksiyon adıyla seçildiğinde iz kaybolur.
+  Flask, Django, FastAPI ve benzerlerinin bilinen istek nesneleri tanınır; test dosyalarına bakılmaz.
+- **JavaScript, PHP ve shell:** değerler tek dosya içinde izlenir. `correlator` isteği takip etmez, türe göre eşleştirir.
 - **Loglar:** AWS yük dengeleyicileri yönlendiren adresi (Referer) kaydetmez. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
   ayrıca) anlaşılır; yanlış parolaya 200 dönen sitede görünmez. 6 saatte 20'den az deneme fark edilmez.
 - **Yanıtlar:** yalnızca yaygın diller ve veritabanları tanınır, kod örneği içindeki sızıntı `LOW` sayılır.

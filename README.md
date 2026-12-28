@@ -305,7 +305,7 @@ sentineld agents run . --format sarif --output out.sarif # for code scanning
 | Team | Agent | Job |
 |---|---|---|
 | Security | `secrets` | Hard-coded keys, tokens and passwords, always shown redacted |
-| Security | `python-security` | Injection, unsafe deserialisation, TLS and weak crypto, from the syntax tree |
+| Security | `python-security` | Injection, unsafe deserialisation, TLS and weak crypto, from the syntax tree. Follows request data across files |
 | Security | `polyglot-security` | JavaScript/TypeScript, PHP and shell: follows request input to the dangerous call |
 | Security | `config-security` | Dockerfile, Compose/Kubernetes, GitHub Actions, nginx, Terraform |
 | Security | `dependencies` | Unpinned and look-alike packages; known advisories from local OSV files |
@@ -418,7 +418,11 @@ There is no production traffic in these numbers. Method, more data and what is m
   the project's code, which can also forge its own passing report. Do not use it on code you do not trust.
 - **It misses things and raises false alarms.** A clean report is not proof of safety. Attack code quoted in a tutorial
   looks like an attack.
-- **Values are followed within one file,** and `correlator` matches by type, not by tracing a request.
+- **Python: request data is followed from file to file,** through imports, functions and methods, to SQL, shell commands,
+  `eval` and unsafe loading; the message names the way. It gets lost in a database, a session, a global variable, an
+  attribute set in another method, `*args` and `**kwargs`, callbacks, and code that picks a function by its name. It is
+  recognised in the usual request objects of Flask, Django, FastAPI and similar frameworks, not in test files.
+- **JavaScript, PHP and shell:** values are followed within one file. `correlator` matches by type, not by tracing a request.
 - **Logs:** AWS load balancers do not record the referrer. A refused login is recognised by status 401 or 403
   (and on WordPress); a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
 - **Responses:** only common languages and databases are recognised, and a leak inside a code sample counts as `LOW`.
