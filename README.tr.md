@@ -67,6 +67,16 @@ pip install .              # başka paket gerekmez
 pip install ".[host]"      # isteğe bağlı: daha ayrıntılı makine taraması için psutil
 ```
 
+1.4.0'dan sonraki sürümlerin wheel dosyası [sürümler sayfasında](https://github.com/shizukaprotect/sentineld/releases) bulunur.
+`SHA256SUMS` ile birlikte indir, sonra:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+pip install ./sentineld-*.whl
+```
+
+`sentineld` komutu `PATH` üzerinde değilse `python -m sentineld` aynı işi görür.
+
 <a id="kullanim"></a>
 
 <img src="docs/assets/readme/h-04-tr.png" width="100%" alt="04 Kullanım">
@@ -106,6 +116,20 @@ with NetSentry(ports=[2323], on_event=print, bind_host="0.0.0.0"):
 
 > **Önce uyar, sonra engelle.** Eşleşme bir işarettir, hüküm değil. `--min-severity MEDIUM` ile başla, kendi trafiğini
 > izle, engellemeyi ancak ondan sonra düşün.
+
+### Konteynerde
+
+Hazır bir imaj yok, bu depodan kendin oluşturursun. Yalnızca Python taban imajı indirilir:
+
+```sh
+docker build -t sentineld https://github.com/shizukaprotect/sentineld.git
+docker run --rm --init -v "$PWD:/logs:ro" sentineld logs /logs/access.log
+docker run --rm --init -v /var/log/nginx:/logs:ro sentineld logs access.log --follow      # dosyayı değil klasörü bağla
+```
+
+Sıradan bir kullanıcı olarak çalışır, ağa ihtiyaç duymaz ve hiçbir şey yazmaz; yani `--network none --read-only` ile de
+çalışır. Bir logu okuyamazsa logun grubunu ekle, örneğin `--group-add "$(stat -c %g access.log)"`. `host` ve `panel` ise
+doğrudan makinede çalıştırılmalı: konteynerde `host` yalnızca konteyneri görür, panele de ulaşılamaz.
 
 <a id="canli-izleme"></a>
 
@@ -221,6 +245,34 @@ sentineld agents run . --format sarif --output out.sarif # kod tarama araçları
 
 Eski bulgularla yaşamak için satıra `# sentineld: ignore[KURAL]` yaz ya da `--write-baseline base.json` ile kaydedip
 `--baseline base.json` ver, yalnızca yenileri görürsün.
+
+### GitHub Actions'ta
+
+Bu depo aynı zamanda bir action. Ajanları projende çalıştırır, iş özetini ve kod taraması için bir SARIF dosyası yazar,
+seçtiğin önem derecesinden itibaren de adımı başarısız sayar:
+
+```yaml
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write      # SARIF dosyasını yüklemek için
+jobs:
+  sentineld:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shizukaprotect/sentineld@COMMIT      # incelediğin bir commit'in tam SHA'sı
+        id: sentineld
+        with:
+          fail-on: HIGH                            # ya da never
+      - uses: github/codeql-action/upload-sarif@v4
+        if: ${{ !cancelled() && steps.sentineld.outputs.sarif-file != '' }}
+        with:
+          sarif_file: ${{ steps.sentineld.outputs.sarif-file }}
+```
+
+Diğer girdiler: `path`, `team` (`security`, `dev` veya `all`), `min-severity`, `baseline` ve `sarif-file`. Yarım kalan tarama her
+zaman başarısız sayılır. Özel depolarda kod taraması ücretli plan isteyebilir; son adım olmadan da özeti görürsün.
 
 ### Model destekli ekip
 
