@@ -22,11 +22,12 @@ generated.
 
 from __future__ import annotations
 
+import functools
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
 
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList
@@ -216,6 +217,19 @@ class LogAnalyzer:
         self.unparsed_lines = 0   # non-blank lines in no known log format
 
     # -- ingestion --------------------------------------------------------- #
+
+    def parser(self) -> Callable[[str], Optional[LogEvent]]:
+        """A function like :meth:`parse` for a log of its own, whose columns say nothing about other logs."""
+        return functools.partial(parse_line, trusted_proxies=self._proxies, w3c=W3CReader())
+
+    def feed_events(self, events: Iterable[Optional[LogEvent]]) -> None:
+        """Requests that were read elsewhere (see :mod:`sentineld.log_files`); None stands for an unknown line."""
+        for ev in events:
+            if ev is None:
+                self.unparsed_lines += 1
+            else:
+                self.parsed_lines += 1
+                self.feed_event(ev)
 
     def parse(self, line: str) -> Optional[LogEvent]:
         return parse_line(line, self._proxies, self._w3c)
