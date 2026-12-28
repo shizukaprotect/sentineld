@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
+- `python -m sentineld` works.
+- Releases get a wheel, an sdist and `SHA256SUMS`.
 
 ## 1.4.0
 

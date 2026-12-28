@@ -67,6 +67,16 @@ pip install .              # başka paket gerekmez
 pip install ".[host]"      # isteğe bağlı: daha ayrıntılı makine taraması için psutil
 ```
 
+1.4.0'dan sonraki sürümlerin wheel dosyası [sürümler sayfasında](https://github.com/shizukaprotect/sentineld/releases) bulunur.
+`SHA256SUMS` ile birlikte indir, sonra:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+pip install ./sentineld-*.whl
+```
+
+`sentineld` komutu `PATH` üzerinde değilse `python -m sentineld` aynı işi görür.
+
 <a id="kullanim"></a>
 
 <img src="docs/assets/readme/h-04-tr.png" width="100%" alt="04 Kullanım">

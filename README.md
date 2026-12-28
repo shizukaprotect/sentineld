@@ -67,6 +67,16 @@ pip install .              # no other packages needed
 pip install ".[host]"      # optional: psutil, for richer host scans
 ```
 
+Versions after 1.4.0 come with a wheel on the [releases page](https://github.com/shizukaprotect/sentineld/releases). Download it
+together with `SHA256SUMS`, then:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+pip install ./sentineld-*.whl
+```
+
+`python -m sentineld` does the same as `sentineld`, for when the command is not on your `PATH`.
+
 <a id="use"></a>
 
 <img src="docs/assets/readme/h-04.png" width="100%" alt="04 Use">
