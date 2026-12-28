@@ -270,9 +270,9 @@ Public data that was not looked at while tuning, at `MEDIUM` and above:
 | HttpParams data set | Values | Found |
 |---|---:|---:|
 | SQL injection | 10,852 | 95.7% |
-| XSS | 532 | 74.6% |
-| Command injection | 89 | 66.3% |
-| Path traversal | 290 | 50.7% |
+| XSS | 532 | 74.8% |
+| Command injection | 89 | 67.4% |
+| Path traversal | 290 | 58.6% |
 | Ordinary values | 19,304 | 0 false alarms |
 
 On 5,000 paragraphs of a Turkish JavaScript tutorial, 0.08% raised a false alarm, or 1.38% with code samples included.
