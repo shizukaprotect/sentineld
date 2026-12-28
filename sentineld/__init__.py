@@ -13,6 +13,7 @@ passive:
   - responses    : recognise what a response body gives away (stack traces, keys, ...)
   - log_analyzer : scan web-server access logs for scanner user-agents,
                    high-rate probing and malicious requests
+  - notify       : send a summary of live alerts to a webhook, if you ask for it
   - host_scan    : surface local artifacts and runtime signals of offensive
                    tooling running on a host (for incident response)
   - net_sentry   : a passive TCP sentry that records inbound connection attempts

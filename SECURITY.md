@@ -29,7 +29,8 @@ sentineld reads input that attackers write, so these matter most:
   another machine
 - a request that makes the middleware break, block or change what the app gets, or a value sent by a visitor in its event
 - a secret shown in full where the output should be redacted
-- anything changed, run or sent without the option that allows it (`--apply`, `--run-tests`, `--allow-upload`)
+- anything changed, run or sent without the option that allows it (`--apply`, `--run-tests`, `--allow-upload`,
+  `--notify`), or `--notify` sending more than the README lists, or to another address than the one given
 - `sentineld block` listing an address that a visitor can choose freely, so that someone else gets blocked
 
 ## What does not

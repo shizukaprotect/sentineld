@@ -19,8 +19,8 @@ isteklerinde, erişim loglarında, kendi makinelerinde, kullanılmayan portlarda
 tutar, yalnızca izler.
 
 > **Yalnızca tespit.** Projede istismar kodu veya saldırı trafiği yoktur. Ancak sen istersen bir şeyi değiştirir,
-> çalıştırır ya da gönderir: `--apply` düzeltmeleri yazar, `--run-tests` testlerini çalıştırır, `sentineld dev`
-> dosyaları bir model API'sine gönderir. Sana ait olan ya da korumaya yetkili olduğun sistemlerde kullan.
+> çalıştırır ya da gönderir: `--apply` düzeltmeleri yazar, `--run-tests` testlerini çalıştırır, `--notify`
+> uyarıların özetini webhook'una, `sentineld dev` dosyaları bir model API'sine gönderir. Sana ait olan ya da korumaya yetkili olduğun sistemlerde kullan.
 
 <a id="is-basinda"></a>
 
@@ -143,6 +143,28 @@ journalctl -fu nginx -o cat | sentineld logs - --follow
 `--follow` dosyanın sonundan başlar, log döndürülse de sürer ve her uyarıyı olduğu anda tek satır olarak yazar. Bellek
 sınırlı kalır: en son görülen 20.000 adres hatırlanır, 30 dakika sessiz kalan adres baştan başlar, aynı adresten aynı
 teknik en çok 5 dakikada bir tekrarlanır. Python'da `sentineld.live` içindeki `LiveAnalyzer` ve `follow` kullanılır.
+
+### Uyarılar sohbet kanalına
+
+```sh
+export HOOK=https://hooks.example.com/...        # bilen herkes oraya yazabilir, bu yüzden komut satırına yazma
+sentineld logs /var/log/nginx/access.log --follow --min-severity HIGH --notify env:HOOK --notify-format slack
+```
+
+`--notify` bir webhook'a özet gönderir, bu seçenek olmadan hiçbir şey gönderilmez. `--notify-format` için `json` (varsayılan),
+`slack`, `discord` veya `ntfy` yazılır. `file:YOL` adresi bir dosyadan okur. Denemek için
+[`examples/sample_access.log`](examples/sample_access.log) dosyasını `sentineld logs - --follow --notify ...` komutuna aktar.
+
+**Makinenden şunlar çıkar:** zaman aralığı, uyarı sayısı, önem dereceleri ve en çok on saldırı türü için türün adı
+(`sqli/union_select` gibi, ya da kendi Sigma kuralının adı), kaç kez görüldüğü ve kaç adresten geldiği. `--notify-addresses`
+her türe en çok üç istemci adresi, `--notify-name web-1` sunucuna verdiğin adı ekler. Yollar, parametreler, tarayıcı kimlikleri
+ve log satırları asla gönderilmez.
+
+Dakikada en çok bir mesaj gider (`--notify-every`), içinde son mesajdan beri olanların hepsi vardır. Gönderilemezse izleme sürer, bir
+uyarı görürsün, bekleyenler sonraki denemeye eklenir. sentineld zorla kapatılırsa henüz gönderilmeyenler kanala ulaşmaz, ama
+çıktısında durur. Adres `https` olmalıdır (bu makinedekiler hariç), yönlendirmeler izlenmez.
+
+### Log biçimleri
 
 Şu biçimler kendiliğinden tanınır:
 
