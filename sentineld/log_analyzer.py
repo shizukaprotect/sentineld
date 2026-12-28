@@ -97,8 +97,8 @@ class LogEvent:
 
 @dataclass
 class _IpState:
-    times: deque = field(default_factory=deque)
-    paths: set = field(default_factory=set)
+    times: deque                                  # the latest, as many as make a burst
+    paths: set = field(default_factory=set)       # their hashes: a path may be very long
     status_404: int = 0
     total: int = 0
     attack_hits: int = 0
@@ -208,7 +208,8 @@ class LogAnalyzer:
         self._proxies = parse_networks(trusted_proxies)
         self._w3c = W3CReader()
         self._logins = LoginWatch(login_window_seconds, login_failures)
-        self._state: dict[str, _IpState] = defaultdict(_IpState)
+        self._state: dict[str, _IpState] = defaultdict(
+            lambda: _IpState(deque(maxlen=max(1, self.burst_threshold))))
         self._emitted_burst: set[str] = set()
         self.findings: List[Finding] = []
         self.parsed_lines = 0
@@ -235,7 +236,7 @@ class LogAnalyzer:
         st = self._state[ev.ip]
         st.total += 1
         if len(st.paths) < self.max_paths:
-            st.paths.add(ev.path.split("?", 1)[0])
+            st.paths.add(hash(ev.path.split("?", 1)[0]))
         if ev.status == 404:
             st.status_404 += 1
 

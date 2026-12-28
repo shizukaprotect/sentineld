@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
+- Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
 - `CONTRIBUTING.md` and forms for false alarms, missed attacks and bugs.
 - A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
 - The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
