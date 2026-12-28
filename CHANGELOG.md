@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- More template expressions (`template_object`): Jinja, Twig, Smarty, ERB, Pug, Freemarker, Velocity, Spring, OGNL, Razor, Mako, Template
+  Toolkit and Jelly, when they reach for the server's objects, files or commands. `{{ user.name }}` stays LOW.
+- Program code as a value (`code_injection`): PHP, Python, JavaScript, Ruby, Groovy, Lua, ASP and ColdFusion, server-side and edge-side
+  includes, and formulas that start a program from a spreadsheet.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new
