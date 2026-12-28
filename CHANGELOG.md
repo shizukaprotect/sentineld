@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Logs joined out of order, such as `cat access.log access.log.1 | sentineld logs -`, no longer make requests of different
+  hours or days look like a burst or like password guessing.
+
 ## 1.4.0
 
 The first version published as a release. Requests, logs and responses that were clean before may show new
