@@ -104,12 +104,6 @@ sentineld agents run .                            # [[scan a project||projeyi ta
 <tr><td>[[Ordinary values||Sıradan değerler]]</td><td>[[19,304||19.304]]</td><td>[[0 false alarms||0 yanlış alarm]]</td></tr></tbody></table>
 <p class="note">[[Data not looked at while tuning, at MEDIUM and above. There is no production traffic in it.||Ayar yapılırken bakılmayan veri, MEDIUM ve üstü. Gerçek sunucu trafiği içermez.]] <a href="https://github.com/shizukaprotect/sentineld/blob/main/benchmarks/README.md">[[Method||Yöntem]]</a></p>
 
-<h2 id="limits"><i>05</i>[[Limits||Sınırlar]]<small>[[READ BEFORE BLOCKING||ENGELLEMEDEN ÖNCE OKU]]</small></h2>
-<ul class="limits">
-  <li><b>[[It misses things and raises false alarms.||Kaçırır ve yanlış alarm verir.]]</b> [[A clean result is not proof of safety. Alert first, block later.||Temiz sonuç güvenlik kanıtı değildir. Önce uyar, sonra engelle.]]</li>
-  <li><b>[[Logs of Apache, Nginx, IIS, AWS load balancers and JSON only.||Yalnızca Apache, Nginx, IIS, AWS yük dengeleyici ve JSON logları.]]</b> [[Password guessing goes unseen where a wrong password is answered with 200.||Yanlış parolaya 200 dönen sitelerde parola denemeleri görünmez.]]</li>
-  <li><b>[[Code is followed within one file.||Kod tek dosya içinde izlenir.]]</b> [[It does not replace a review.||İncelemenin yerini tutmaz.]]</li>
-</ul>
 </main>
 <footer><div class="wrap">[[Code: MIT. The Shizu character and artwork are © 2026 shizukaprotect, all rights reserved.||Kod: MIT. Shizu karakteri ve görselleri © 2026 shizukaprotect, tüm hakları saklıdır.]] [[Demo runtime:||Demo altyapısı:]] <a href="https://pyodide.org">Pyodide</a> (MPL-2.0). [[Font:||Yazı tipi:]] <a href="[[||../]]OFL-DMSans.txt">DM Sans</a> (OFL).<br>[[From the same family:||Aynı aileden:]] <a href="https://shizukaprotect.github.io/hushhound/">hushhound</a> · <a href="https://shizukaprotect.github.io/frostkey/">FrostKey</a> · <a href="https://github.com/shizukaprotect/shizukalab">ShizukaProtect</a> · <a href="https://github.com/shizukaprotect/mediashizu">MediaShizu</a></div></footer>
 <script src="[[||../]]app.js" defer></script>
