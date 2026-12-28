@@ -394,21 +394,23 @@ report = Orchestrator([*select_agents(), TodoAgent()]).run(AgentContext.for_path
 
 <img src="docs/assets/readme/h-07.png" width="100%" alt="07 Measured">
 
-Public data that was not looked at while tuning, at `MEDIUM` and above:
+Public data that was not looked at while tuning, at `MEDIUM` and above, measured on 28 December 2026:
 
 | HttpParams data set | Values | Found |
 |---|---:|---:|
-| SQL injection | 10,852 | 95.7% |
-| XSS | 532 | 74.8% |
-| Command injection | 89 | 67.4% |
+| SQL injection | 10,852 | 99.4% |
+| XSS | 532 | 80.5% |
+| Command injection | 89 | 68.5% |
 | Path traversal | 290 | 58.6% |
 | Ordinary values | 19,304 | 0 false alarms |
 
-On 5,000 paragraphs of a Turkish JavaScript tutorial, 0.08% raised a false alarm, or 1.38% with code samples included.
-With `--ml`, the four attack rows rise to 98.2%, 93.4%, 67.4% and 78.6%, still without a false alarm on the ordinary
-values. On the tutorial, false alarms rise from 0.08% to 0.22%, or from 1.44% to 1.80% with code (a new sample). Ordinary
-text takes 12 to 85% longer to scan.
-There is no production traffic in these numbers. Method, more data and what is missed: [`benchmarks/`](benchmarks/README.md).
+Of 151,462 other ordinary texts that were not looked at either, 280 raised a false alarm (0.18%): none in 30,000 searches, questions
+and chat messages, 15,000 addresses and 30,000 lines of real access logs, 0.4% in documentation, and 1.4% in pieces of program code.
+
+With `--ml`, the four attack rows rise to 99.8%, 94.4%, 68.5% and 84.1%, still without a false alarm on the ordinary values of
+the table. On the 151,462 texts, false alarms rise from 280 to 317. Values take 9 to 96% longer to scan, ordinary text the longest.
+
+There is no production traffic in the attack rows. Method, more data and what is missed: [`benchmarks/`](benchmarks/README.md).
 
 <a id="limits"></a>
 

@@ -42,9 +42,79 @@ false positive on any benign set (55,000 values), 95.2% recall on the bundled ho
 36 more of 10,000 Fwaf bad queries. The HttpParams results stayed the same.
 
 The signatures added after 1.3.0 were measured again on every set that can be rebuilt from
-its source; see [After 1.3.0](#after-130). Those are the numbers that the main README quotes.
+its source; see [After 1.3.0](#after-130). The numbers that the main README quotes
+are those of [everything together](#everything-together-28-december-2026).
 
 ## Results
+
+### Everything together, 28 December 2026
+
+The state that the main README quotes: `main` at `d8a3df2` with the branches `fewer-false-alarms`, `find-more`, `faster-again` and `model-retrained`.
+"1.4.0" is `7d88aa9`, "before" is `d8a3df2`, "model" is the same state with `--ml`. Value mode, threshold `MEDIUM`. Only the halves that may be read
+were looked at while tuning. The unseen sets were scored once; then one new pattern was narrowed, because it fired on the Turkish JavaScript tutorial,
+and everything was scored again. That cost 6 of the 4,837 XSS values and removed one false alarm; nothing else moved.
+
+| Attacks | n | 1.4.0 | before | now | model, before | model, now |
+|---|---:|---:|---:|---:|---:|---:|
+| HttpParams SQLi | 10852 | 95.7% | 99.4% | 99.4% | 99.8% | 99.8% |
+| HttpParams XSS | 532 | 74.6% | 79.5% | **80.5%** | 94.2% | 94.4% |
+| HttpParams command injection | 89 | 66.3% | 67.4% | 68.5% | 67.4% | 68.5% |
+| HttpParams traversal | 290 | 50.7% | 58.6% | 58.6% | 81.7% | 84.1% |
+| Bundled corpus, holdout | 124 | 96.0% | 96.0% | 96.0% | 96.0% | 96.0% |
+| Public lists, XSS, unseen half | 4837 | | 89.7% | 89.9% | 95.6% | 95.8% |
+| Public lists, traversal and file inclusion, unseen half | 21136 | | 95.5% | **96.6%** | 98.3% | 98.7% |
+| Public lists, SQL, unseen half | 955 | | 85.9% | 85.9% | 88.6% | 88.7% |
+| Public lists, command injection, unseen half | 4369 | | 99.2% | 99.2% | 99.3% | 99.3% |
+| CRS tests, SQL injection, unseen half | 440 | | 37.0% | **36.4%** | 42.7% | 41.8% |
+| CRS tests, command execution, unseen half | 403 | | 49.1% | 49.4% | 53.8% | 53.8% |
+| CRS tests, XSS, unseen half | 115 | | 47.0% | 49.6% | 54.8% | 57.4% |
+| Nuclei `lfi`, unseen half, request | 482 | | 91.3% | 92.3% | 91.3% | 92.3% |
+| Nuclei `rce`, unseen half, request | 509 | | 68.4% | 69.4% | 69.2% | 70.1% |
+| Nuclei `xss`, unseen half, request | 627 | | 95.1% | 95.4% | 95.4% | 95.5% |
+
+The other sets named below did not change. The price of fewer false alarms is 3 of the 440 SQL tests of CRS. The model was trained on the public
+lists, and HttpParams shares their style, so its columns flatter it; CRS, Nuclei and the bundled holdout are the better guide.
+
+The ordinary texts are new. The licences of the sources allow use, and none of their text is in this repository. An even first byte of a text's SHA-256 puts it into the
+half that was read, an odd one into the unseen half shown here. What the model learned from the same sources (GitHub, the Spanish pages of Kubernetes,
+customer questions, addresses, JSON and user agents) makes its columns look a little better than they are.
+
+| Ordinary text, unseen half | n | before | now | model, before | model, now |
+|---|---:|---:|---:|---:|---:|
+| Documentation with code: GitHub, Kubernetes, PowerShell, Bootstrap, a web course | 22648 | 1.28% | **0.45%** | 1.28% | 0.45% |
+| The web course in Turkish | 2985 | 2.14% | 0.07% | 2.14% | 0.07% |
+| The web course in German | 2446 | 2.04% | 0.16% | 2.04% | 0.16% |
+| Commit messages of six projects | 14866 | 0.17% | 0.17% | 0.17% | 0.17% |
+| Searches, customer questions, chat | 30015 | 0% | 0% | 0% | 0% |
+| Requests written to an assistant, some with code | 12072 | 0.07% | 0.03% | 0.07% | 0.03% |
+| Pieces of program code | 10013 | 2.83% | **1.40%** | 3.34% | 1.77% |
+| User agents | 9942 | 0.01% | 0.01% | 0.01% | 0.01% |
+| Addresses of real sites | 15065 | 0% | 0% | 0% | 0% |
+| JSON of a web service, whole and its strings | 1282 | 0.16% | 0.16% | 0.16% | 0.16% |
+| Lines of real access logs, as requests | 30128 | 0% | 0% | 0% | 0% |
+| **All** | 151462 | 725 | **280** | 776 | 317 |
+
+HttpParams' 19,304 ordinary values still raise none, and the bundled holdout 1 of 103. Four texts used for narrowing, up to 5,000 paragraphs each, before → now:
+Turkish JavaScript tutorial 72 → 66 with code and 4 → 2 without, You Don't Know JS 4 → 3, java-design-patterns 17 → 5, php/doc-tr 690 → 254 with
+its programs. With the model the tutorial has 83 and 9. What is left is mostly whole pages with `<script>`, shell scripts and PHP programs: they are what an attack
+looks like.
+
+Values per second, processor time, best of 5 alternating rounds on a busy two-core machine, so read them as ratios:
+
+| Text | 1.4.0 | before | now | now to 1.4.0 |
+|---|---:|---:|---:|---:|
+| HttpParams, a sample | 23,200 | 14,700 | 24,200 | 1.04 |
+| Bundled holdout | 21,900 | 15,000 | 25,600 | 1.17 |
+| Searches | 48,100 | 36,000 | 74,800 | 1.55 |
+| Addresses | 16,000 | 10,300 | 20,600 | 1.29 |
+| User agents | 12,000 | 7,100 | 14,800 | 1.24 |
+| Requests of an access log | 11,800 | 8,100 | 17,800 | 1.52 |
+| Paragraphs of documentation | 5,600 | 3,400 | 5,100 | 0.91 |
+| Pieces of program code | 5,100 | 2,900 | 4,700 | 0.93 |
+| JSON bodies of 9 KB | 119 | 63 | 86 | 0.72 |
+
+`faster-again` alone changed no finding: 420,000 values and requests of all sets here gave the same findings, compared field by field. With the model, values take
+9% (HttpParams), 20% (searches) and 56 to 96% (paragraphs) longer.
 
 ### 1.2.0
 
@@ -187,6 +257,8 @@ how much of such a gain is only knowing the examples. Many lines of the public l
 Values per second fell by 8 to 26%, depending on the text (processor time, median of 15 alternating rounds).
 
 ### With the trained model
+
+This is the first model. It was trained again since; its results are [above](#everything-together-28-december-2026).
 
 `--ml` asks a small model about values without a signature hit of `MEDIUM` or above. How it was trained and how its
 threshold was chosen is in [`ml/README.md`](../ml/README.md). Value mode, threshold `MEDIUM`, both columns on the same
@@ -401,7 +473,8 @@ Values per second fell by 12 to 21%, depending on the text (processor time, medi
   sites are not flagged, and neither is a bare `alert(1)`: comments and tutorials contain them.
 - **XXE in logs.** The document is in the body of the request, which an access log does not hold. It is found where
   the request itself is scanned. Compressed documents (`SAMLRequest`) are not unpacked.
-- **Quoting an attack.** "What does ' OR 1=1 mean" is flagged.
+- **Quoting an attack.** "What does ' OR 1=1 mean" is flagged. Marks of a quotation, such as a code fence, make no difference: anyone could put them around
+  an attack.
 - **Plain internal URLs.** `http://localhost/admin` and private addresses are only
   `LOW`, because development callbacks look identical.
 - **Bare commands.** `id` or `ping -i 30 host` with no shell separator are missed, unless the parameter is called `cmd`, `command`,
@@ -411,7 +484,7 @@ Values per second fell by 12 to 21%, depending on the text (processor time, medi
 - **SQL.** A whole statement as a value (`select * from users`) is not flagged, since people search for such
   text. `1'` is only `LOW`, since 12' is also a length, and a lone `'` is missed. So are slow queries that join different tables only two at a
   time, encodings that only one application undoes (`~27~20union`), and words split by characters that a filter removes (`un<>ion`).
-- **Single `../`** outside a parameter, inside a path (`a/../b.php`), or before an image, style or script is missed, as are relative names without `..`
+- **Single `../`** outside a parameter, inside a path (`a/../b.php`, unless it leads to a settings file or a folder of the system), or before an image, style or script is missed, as are relative names without `..`
   (`config/database.yml` as a request) and full paths of files whose name says nothing, such as `/home/a/notes.txt`.
 - **Full paths of the visitor's own files** are flagged if they look like settings or logs of a server, such as
   `C:\Program Files\App\app.ini`. Exempt fields of support tools that ask for them.
@@ -426,7 +499,11 @@ Values per second fell by 12 to 21%, depending on the text (processor time, medi
 
 ## Sources
 
-Not included here; clone them and pass the files to `--external`.
+Not included here; clone them and pass the files to `--external`. The ordinary texts of December 2026 come from github/docs `4810584f`, kubernetes/website `9a877df6`,
+MicrosoftDocs/PowerShell-Docs `7fc681d1`, PolyAI-LDN/task-specific-datasets `57ec275d` (all CC BY 4.0), clinc/oos-eval `828f8093` (CC BY 3.0),
+twbs/bootstrap `1ad03a13`, microsoft/Web-Dev-For-Beginners `7e700814`, microsoft/MIMICS `6450e814`, budzianowski/multiwoz `fe0c8e65`,
+teknium1/GPTeacher `48107512`, octokit/webhooks `aa80c24a`, ada-url/url-dataset `ef706519` (all MIT), sahil280114/codealpaca `2f78ddc5`, ua-parser/uap-core `73e7340c`,
+elastic/examples `6d86454e` (all Apache-2.0), and the commit messages of curl, Django, Rails, SQLAlchemy, Express and Bootstrap.
 
 | Repository | Commit | Used for |
 |---|---|---|

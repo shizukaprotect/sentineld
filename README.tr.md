@@ -392,21 +392,23 @@ report = Orchestrator([*select_agents(), TodoAgent()]).run(AgentContext.for_path
 
 <img src="docs/assets/readme/h-07-tr.png" width="100%" alt="07 Ölçümler">
 
-Ayar yapılırken bakılmayan açık veri, `MEDIUM` ve üstü:
+Ayar yapılırken bakılmayan açık veri, `MEDIUM` ve üstü, 28 Aralık 2026 ölçümü:
 
 | HttpParams veri seti | Değer | Yakalanan |
 |---|---:|---:|
-| SQL enjeksiyonu | 10.852 | %95,7 |
-| XSS | 532 | %74,8 |
-| Komut enjeksiyonu | 89 | %67,4 |
+| SQL enjeksiyonu | 10.852 | %99,4 |
+| XSS | 532 | %80,5 |
+| Komut enjeksiyonu | 89 | %68,5 |
 | Dizin gezme | 290 | %58,6 |
 | Sıradan değerler | 19.304 | 0 yanlış alarm |
 
-Türkçe bir JavaScript eğitiminin 5.000 paragrafında yanlış alarm oranı %0,08, kod örnekleri de dahilken %1,38.
-`--ml` ile dört saldırı satırı %98,2, %93,4, %67,4 ve %78,6'ya çıkar, sıradan değerlerde yine yanlış alarm olmaz. Eğitim
-metninde ise yanlış alarm %0,08'den %0,22'ye, kodla birlikte %1,44'ten %1,80'e yükselir (yeni bir örneklem). Sıradan metni
-taramak %12 ile %85 arası daha uzun sürer. Bu
-sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar: [`benchmarks/`](benchmarks/README.md) (İngilizce).
+Yine bakılmamış 151.462 başka sıradan metnin 280'i yanlış alarm verdi (%0,18): 30.000 arama, soru ve sohbet iletisinde,
+15.000 adreste ve gerçek erişim loglarından 30.000 satırda hiç yok, belgelerde %0,4, program kodu parçalarında %1,4.
+
+`--ml` ile dört saldırı satırı %99,8, %94,4, %68,5 ve %84,1'e çıkar, tablodaki sıradan değerlerde yine yanlış alarm olmaz.
+151.462 metinde ise yanlış alarm 280'den 317'ye yükselir. Tarama %9 ile %96 arası daha uzun sürer, en çok da sıradan metinde.
+
+Saldırı satırlarında gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar: [`benchmarks/`](benchmarks/README.md) (İngilizce).
 
 <a id="sinirlar"></a>
 
