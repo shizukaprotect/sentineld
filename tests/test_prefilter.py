@@ -144,6 +144,8 @@ def patterns(matcher):
         return [p.pattern for p in matcher._parts]
     if isinstance(matcher, engine._SplitCommand):
         return [matcher._WORD.pattern]
+    if isinstance(matcher, (engine._Unless, engine._Climb)):
+        matcher = matcher.pattern
     assert not matcher.flags & (re.IGNORECASE | re.VERBOSE | re.DOTALL)
     return [matcher.pattern]
 

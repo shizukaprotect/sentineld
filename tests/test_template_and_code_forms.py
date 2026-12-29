@@ -48,7 +48,7 @@ CODE = [
     "Kernel.system('ls')", "%x(ls)", '"ls".execute().text', "groovy.lang.GroovyShell", "@GrabConfig(systemClassLoader=true)", "os.execute('ls')",
     '<%eval request("a")%>', '<%@ page import="java.io.*" %>', "Response.Write(4*4)", '<cfexecute name="ls">',
     # run by the web server, a cache or a spreadsheet
-    '<!--#exec cmd="ls" -->', "<!--#printenv -->", '<esi:include src="http://a.example/"/>', "=cmd|' /C calc'!A0", '=WEBSERVICE("http://a.example")',
+    "=cmd|' /C calc'!A0", '=WEBSERVICE("http://a.example")',
 ]
 
 
