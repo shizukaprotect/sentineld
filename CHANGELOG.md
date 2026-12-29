@@ -34,6 +34,8 @@
 - `block` no longer warns about the unused end of a log that IIS is still writing.
 - `logs --since` and `--until` look at a part of a log: `24h`, `7d`, `2026-12-01`, `2026-12-01T14:30+03:00`. In Python:
   `LogAnalyzer(period=...)`.
+- `--log-format` for `logs`, `block` and `panel`: reads any other text log, described with the Nginx `log_format` or Apache
+  `LogFormat` that wrote it. In Python: `LogAnalyzer(log_format=...)`.
 - `logs --html report.html` also writes a report in plain words, in English or Turkish (`--lang tr`), as one file that loads
   nothing and runs no scripts. In Python: `sentineld.html_report.Report`.
 - More command injection: short commands after an address or set off by brackets or quotes (`192.0.2.1||id`, `a;(id)`), a parameter such as
