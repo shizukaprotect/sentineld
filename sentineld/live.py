@@ -44,7 +44,8 @@ class LiveAnalyzer:
                      logins are kept for ``login_window_seconds`` instead.
       repeat_after : seconds before the same technique from the same address is
                      reported again.
-      thresholds   : passed to :class:`LogAnalyzer`, as is ``trusted_proxies``.
+      thresholds   : passed to :class:`LogAnalyzer`, as are ``trusted_proxies``
+                     and ``log_format``.
     """
 
     def __init__(self, max_sources: int = 20_000, idle_after: float = 1800.0, repeat_after: float = 300.0, **thresholds):

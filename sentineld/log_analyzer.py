@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList
+from .line_format import LineFormat
 from .log_formats import (
     Network, W3CReader, bare_address, client_address, is_address, is_heading, parse_balancer, parse_json,
     parse_networks, parse_time, split_balancer_request, split_request,
@@ -149,7 +150,7 @@ def parse_line(line: str, trusted_proxies: Sequence[Network] = (), w3c: Optional
     if is_heading(text):
         w3c.heading(text)
         return None
-    if text.startswith("{"):
+    if text.startswith("{") and not isinstance(w3c, LineFormat):
         parts = parse_json(text)
     elif w3c.reads(text):
         parts = w3c.parse(text)
@@ -288,6 +289,7 @@ class LogAnalyzer:
     about query values (see :mod:`sentineld.ml`). With *score_threshold*, a request
     whose findings add up to it is reported once more, as ``score/request_score``.
     Requests outside of *period* are left out, as if they were not in the log.
+    With *log_format* (see :mod:`sentineld.line_format`), lines are read in that format only.
 
     >>> a = LogAnalyzer()
     >>> findings = a.feed_lines(open("access.log"))
@@ -313,6 +315,7 @@ class LogAnalyzer:
         ignore: Optional[IgnoreList] = None,
         period: Optional[Period] = None,
         ml: bool = False,
+        log_format: Optional[str] = None,
     ):
         if score_threshold is not None:
             check_settings(score_threshold, sensitivity)
@@ -333,7 +336,8 @@ class LogAnalyzer:
         self._ignore = ignore
         self._period = period
         self._proxies = parse_networks(trusted_proxies)
-        self._w3c = W3CReader()
+        self._format = LineFormat(log_format) if log_format is not None else None
+        self._w3c = self._format or W3CReader()
         self._ml = ml
         self._logins = LoginWatch(login_window_seconds, login_failures)
         self._state: dict[str, _IpState] = defaultdict(
@@ -347,7 +351,7 @@ class LogAnalyzer:
 
     def parser(self) -> Callable[[str], Optional[LogEvent]]:
         """A function like :meth:`parse` for a log of its own, whose columns say nothing about other logs."""
-        return functools.partial(parse_line, trusted_proxies=self._proxies, w3c=W3CReader())
+        return functools.partial(parse_line, trusted_proxies=self._proxies, w3c=self._format or W3CReader())
 
     def feed_events(self, events: Iterable[Optional[LogEvent]]) -> None:
         """Requests that were read elsewhere (see :mod:`sentineld.log_files`); None stands for an unknown line."""

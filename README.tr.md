@@ -220,6 +220,20 @@ uydurabilir.
 Reddedilen girişler 6 saat boyunca toplanır: tek adresten 20 tanesi `password_guessing`, neredeyse hiçbiri giremeyen
 20 adres `credential_spray` olur. `--login-window` ve `--login-failures` ile değiştirilir.
 
+### Kendi log biçimin
+
+Bir metin biçimi tanınmıyorsa onu sunucunun ayarında yazdığı gibi ver: Nginx `log_format` ya da Apache `LogFormat` metni olarak.
+Kabuk `$` işaretine dokunmasın diye tek tırnak kullan:
+
+```sh
+sentineld logs access.log --log-format '$remote_addr [$time_local] $host "$request" $status "$http_user_agent"'
+sentineld logs access.log --log-format '%v %h %u %t "%r" %>s %D'         # --follow, block ve panel ile de çalışır
+```
+
+İstemci adresi, durum kodu ve istek mutlaka bulunmalı; diğer değişkenler atlanır. O zaman her satır yalnızca bu biçimde okunur,
+uymayanlar sayılıp bildirilir. Ziyaretçinin yazabildiği alanları `"$http_user_agent"` gibi tırnak içine al: yoksa bir alanın
+nerede bittiği belirsiz kalabilir ve o satırın durum kodu ya da adresi kullanılmaz.
+
 ### Engellenecek adreslerin listesi
 
 ```sh

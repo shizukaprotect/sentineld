@@ -76,12 +76,13 @@ class Blocklist:
     """
 
     def __init__(self, strikes: int = 3, share: float = 0.1, within: int = 24, longest: int = 168,
-                 allow: Iterable[str] = (), trusted_proxies: Sequence[str] = ()):
+                 allow: Iterable[str] = (), trusted_proxies: Sequence[str] = (),
+                 log_format: Optional[str] = None):
         if strikes < 1 or within < 1 or longest < 1 or not 0 <= share <= 1:
             raise ValueError("strikes, within and longest must be at least 1, and share between 0 and 1")
         self.strikes, self.share, self.within, self.longest = strikes, share, within, longest
         self._allow = parse_networks([*allow, *trusted_proxies])
-        self.analyzer = LogAnalyzer(trusted_proxies=trusted_proxies)
+        self.analyzer = LogAnalyzer(trusted_proxies=trusted_proxies, log_format=log_format)
         self._seen: Dict[Address, _Seen] = {}
         self.newest: Optional[datetime] = None
         self.unreadable = 0         # requests whose client is no address, e.g. a host name
