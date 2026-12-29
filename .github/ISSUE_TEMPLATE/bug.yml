@@ -26,6 +26,6 @@ body:
     attributes:
       label: Versions
       description: sentineld or the commit, Python and operating system
-      placeholder: sentineld 1.4.0, Python 3.12, Debian 13
+      placeholder: sentineld 1.5.0, Python 3.12, Debian 13
     validations:
       required: true
