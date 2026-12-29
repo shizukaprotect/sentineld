@@ -187,8 +187,13 @@ from its output. The URL must be `https`, except on this machine, and redirects 
 
 These formats are recognised by themselves:
 
-- **Common and Combined:** Apache, Nginx and most others.
-- **JSON:** Nginx (`escape=json`), Caddy, Traefik and Cloudflare Logpush.
+- **Common and Combined:** Apache, Nginx, ingress-nginx, Traefik, Tomcat, Jetty, lighttpd, Varnish, Gunicorn and most others.
+  The name of the site may stand in front (`vhost_combined`), and further fields behind.
+- **Other text formats:** HAProxy (`option httplog` and `httpslog`), Envoy and Istio, Squid, Uvicorn, Caddy.
+- **JSON,** one request per line: Nginx (`escape=json`), Caddy, Traefik, Istio, Cloudflare Logpush, Akamai DataStream 2, Fastly,
+  Google Cloud load balancers, Azure Application Gateway and Front Door, AWS API Gateway. If yours come as one long
+  list, split it first: `jq -c '.[]'`, or `jq -c '.records[]'` for Azure Event Hubs.
+- **CloudFront** standard logs, also as JSON.
 - **IIS** (W3C), with the columns named in its `#Fields:` line. It needs `c-ip`, `cs-uri-stem` and `sc-status`, which are
   on by default. IIS starts a file with a new name every day, and `--follow` stays with the one you gave it.
 - **AWS Application and Classic Load Balancer.** AWS stores these as many compressed files: `sentineld logs *.log.gz`.
@@ -196,6 +201,16 @@ These formats are recognised by themselves:
 `logs` and `block` also take several logs, rotated ones included: `sentineld logs /var/log/nginx/access.log*`. They are read
 as one log, in the order of their times. gzip, bzip2 and xz are unpacked on the way. A file that is damaged, or unpacks to
 far more than a log would, is read in part only: that is reported, and the exit code is then `2`.
+
+What syslog, journald, Docker or Kubernetes put in front of a line does not matter.
+
+Some logs hold less than others:
+
+- **Envoy** does not log the client's address, only `X-Forwarded-For`, and visitors can write anything into that. Name your
+  proxies as described below, or all visitors appear as `-`, and nothing is counted per address. Istio logs the address.
+- **HAProxy** logs the user agent only if you capture it: `http-request capture req.hdr(User-Agent) len 200`.
+- **Squid** cuts off the query, where most attacks are, unless you set `strip_query_terms off`.
+- **API Gateway:** log `$context.path`. `$context.resourcePath` is only the pattern, such as `/{proxy+}`.
 
 Behind a proxy or CDN, name its addresses with `--trusted-proxy 10.0.0.0/8` (repeatable). The client is then taken from
 `X-Forwarded-For`, if the log holds it: the last address that is not one of yours, since anything further left can be
@@ -422,6 +437,9 @@ There is no production traffic in these numbers. Method, more data and what is m
 - **Logs:** AWS load balancers do not record the referrer. A refused login is recognised by status 401 or 403
   (and on WordPress); a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
 - **Responses:** only common languages and databases are recognised, and a leak inside a code sample counts as `LOW`.
+- **Log formats:** some servers write quotes and spaces as the visitor sent them, for example Envoy and Traefik. If that makes
+  a line ambiguous, it is searched for attacks, but its status is not used. For Azure Front Door, the client is
+  whoever connected (`socketIp`).
 - **Advisories** need exact versions and OSV files you provide with `--advisories`.
 - **Skipped:** files over 1 MB and folders such as `node_modules`, `vendor`, `build` and `dist`.
 - **A stalled run is ended** after 30 s of CPU time on one file (POSIX). The exit status is then not 0, 1 or 2.

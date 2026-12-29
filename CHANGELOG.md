@@ -6,6 +6,13 @@
 - `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
 - Stopping `logs --follow` right after it started no longer ends in an error on an IIS log.
 - Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
+- More log formats are recognised by themselves: HAProxy, Envoy and Istio, Squid, Uvicorn, Caddy's text output, CloudFront, and
+  the JSON of Google Cloud and Azure load balancers, Azure Front Door, API Gateway, Akamai and Fastly; also behind what
+  syslog, journald, Docker or Kubernetes put in front. Where a visitor could have written a status or an address into the
+  line, it is not used.
+- Lines that start with the site's name (`vhost_combined`) or came through syslog are no longer read with that name, or
+  the month, as the client's address. Quotes that a server logged as they came, or a blank or very long
+  user name, no longer make a line unreadable.
 - `CONTRIBUTING.md` and forms for false alarms, missed attacks and bugs.
 - A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
 - The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
