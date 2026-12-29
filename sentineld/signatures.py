@@ -396,8 +396,9 @@ class _SplitCommand:
 
 
 class _Unless:
-    """A pattern that is not looked for in a text with a certain beginning. Where the text up
-    to the match leaves a quote open, it counts all the same: that beginning may be a decoy."""
+    """A pattern that is not looked for in a text with a certain beginning. It counts all the same where
+    the text up to the match leaves a quote open, since that beginning may be a decoy, and where the text
+    does not close all its brackets: that is no statement, but a piece to put into one."""
 
     def __init__(self, beginning: str, pattern: str):
         self._beginning = re.compile(beginning)
@@ -408,7 +409,8 @@ class _Unless:
         if not m or not self._beginning.match(text):
             return m
         before = text[:m.start()]
-        return m if before.count("'") % 2 or before.count('"') % 2 else None
+        cut_off = text.count("(") > text.count(")")
+        return m if cut_off or before.count("'") % 2 or before.count('"') % 2 else None
 
 
 class _Climb:

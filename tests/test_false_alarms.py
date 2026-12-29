@@ -54,6 +54,8 @@ ATTACKS = [
     # a decoy in front of a quote changes nothing
     ("select a' union select name from users", "sqli/union_select"), ("create table x' ; drop table users ", "sqli/stacked_query"),
     ("select \" and 1=(select max(a) from b)", "sqli/subquery"),
+    # begins like a statement, but its brackets stay open: a piece to put into one
+    ("select 7 from(select count(*),concat((select pay", "sqli/subquery"), ("select 'abc'||(select (case", "sqli/subquery"),
     ("7-sleep(5)", "sqli/sql_functions"), ("7 or sleep(5)", "sqli/sql_functions"), ("(select(0)from(select(sleep(9)))x)", "sqli/sql_functions"),
     ('{"name": {"$gt": ""}}', "nosql/operator_injection"), ("db.a.find' , {\"$gt\": \"\"}", "nosql/operator_injection"),
     ("<img src=x onerror={alert(1)}>", "xss/event_handler"), ("<b onclick=go(1)>", "xss/event_handler"),
