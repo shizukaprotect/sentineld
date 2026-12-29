@@ -7,12 +7,13 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterator, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from ..signatures import Severity
 from .base import Agent, AgentContext, AgentFinding, AgentOutput, SourceFile
 from .polyglot import PolyglotSecurityAgent  # noqa: F401  (part of this module's interface)
 from .python_flow import ProjectFlow
+from .syntax import children, statements
 
 H, M, L, C = Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.CRITICAL
 
@@ -162,7 +163,7 @@ _SAFE_YAML = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
 def import_aliases(tree: ast.AST) -> Dict[str, str]:
     """Map local names to what they import: ``import subprocess as sp`` -> sp."""
     names: Dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in statements(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
@@ -209,21 +210,31 @@ def _is_dynamic(node: Optional[ast.AST]) -> bool:
             and node.func.attr == "format" and bool(node.args or node.keywords))
 
 
-def _scopes(tree: ast.AST) -> Iterator[List[ast.AST]]:
-    """Nodes of the module and of each function, not descending into nested functions."""
+_NO_CHILDREN = {ast.Name, ast.Constant, ast.Pass, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Break, ast.Continue}
+_FUNCTIONS = {ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda}
+
+
+def _scopes(tree: ast.AST) -> Iterator[Tuple[List[ast.Assign], List[ast.Call]]]:
+    """Assignments and calls of the module and of each function, not descending into nested functions."""
     stack: List[ast.AST] = [tree]
     while stack:
-        root = stack.pop()
-        nodes: List[ast.AST] = []
-        todo = list(ast.iter_child_nodes(root))
+        assigned: List[ast.Assign] = []
+        calls: List[ast.Call] = []
+        todo = children(stack.pop())
         while todo:
             node = todo.pop()
-            nodes.append(node)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            kind = type(node)
+            if kind in _NO_CHILDREN:
+                continue
+            if kind in _FUNCTIONS:
                 stack.append(node)
-            else:
-                todo.extend(ast.iter_child_nodes(node))
-        yield nodes
+                continue
+            if isinstance(node, ast.Call):
+                calls.append(node)
+            elif isinstance(node, ast.Assign):
+                assigned.append(node)
+            todo += children(node)
+        yield assigned, calls
 
 
 def scan_python(source: SourceFile) -> List[AgentFinding]:
@@ -239,17 +250,15 @@ def scan_python(source: SourceFile) -> List[AgentFinding]:
         out.append(AgentFinding(rule, sev, message, source.path, node.lineno,
                                 source.line_at(node.lineno)[:160], fix, cwe))
 
-    for nodes in _scopes(tree):
+    for assigned, calls in _scopes(tree):
         # Names holding a string built from variables, within this one scope.
         built: Dict[str, ast.AST] = {}
-        for n in nodes:
-            if isinstance(n, ast.Assign) and _is_dynamic(n.value):
-                built.update({t.id: n.value for t in n.targets if isinstance(t, ast.Name)})
-        for n in nodes:
-            if isinstance(n, ast.Assign):
-                _check_random(n, aliases, add)
-            elif isinstance(n, ast.Call):
-                _check_call(n, aliases, built, add)
+        for a in assigned:
+            if _is_dynamic(a.value):
+                built.update({t.id: a.value for t in a.targets if isinstance(t, ast.Name)})
+            _check_random(a, aliases, add)
+        for call in calls:
+            _check_call(call, aliases, built, add)
     return out
 
 

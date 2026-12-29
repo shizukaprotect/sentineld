@@ -22,6 +22,7 @@ from typing import Any, Callable, Container, Deque, Dict, Iterable, List, NamedT
 
 from ..signatures import Severity
 from .base import AgentFinding, SourceFile
+from .syntax import blocks, children, statements
 
 SQL, SHELL, CODE, DATA = 1, 2, 4, 8
 _ALL = 15
@@ -313,7 +314,7 @@ class _Reader:
         return self.module
 
     def _imports(self) -> None:
-        for node in ast.walk(self.tree):
+        for node in statements(self.tree):
             if isinstance(node, ast.Import):
                 for a in node.names:
                     top = a.name.partition(".")[0]
@@ -402,7 +403,7 @@ def _definitions(body: Sequence[ast.stmt]) -> Iterable[Union[_FunctionNode, ast.
         if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
             yield node
         elif isinstance(node, (ast.stmt, ast.ExceptHandler)) or type(node).__name__ == "match_case":
-            todo.extend(c for c in reversed(list(ast.iter_child_nodes(node))) if not isinstance(c, ast.expr))
+            todo += reversed(blocks(node))
 
 
 def _last_name(node: Optional[ast.AST]) -> str:
@@ -839,7 +840,7 @@ class _Walk:
         return False
 
     def _other(self, stmt: ast.AST, depth: int) -> None:
-        for child in ast.iter_child_nodes(stmt):
+        for child in children(stmt):
             if isinstance(child, ast.expr):
                 self.eval(child, 0)
 
@@ -980,7 +981,7 @@ class _Walk:
 
     def _visit(self, node: ast.AST, depth: int) -> None:
         """Look for calls inside something whose own value does not matter."""
-        for child in ast.iter_child_nodes(node):
+        for child in children(node):
             if isinstance(child, ast.expr):
                 self.eval(child, depth + 1)
             elif isinstance(child, (ast.keyword, ast.comprehension)):

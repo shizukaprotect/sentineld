@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import signal
 import sys
@@ -84,9 +85,13 @@ def _cmd_run(args) -> int:
         baseline = data.get("findings") if isinstance(data, dict) else None
         if not isinstance(baseline, dict) or not all(isinstance(n, int) for n in baseline.values()):
             raise ValueError(f"{args.baseline} is not a baseline file")
+    # Syntax trees are many objects at once and no garbage. Looking for some every 700 of them takes a quarter of the time.
+    collect_every = gc.get_threshold()
+    gc.set_threshold(max(50_000, collect_every[0]), *collect_every[1:])
     try:
         report = Orchestrator(agents, args.timeout, heartbeat=_stall_guard()).run(ctx, baseline)
     finally:
+        gc.set_threshold(*collect_every)
         _disarm()
     _save_results(args, report, ctx.root)
 
