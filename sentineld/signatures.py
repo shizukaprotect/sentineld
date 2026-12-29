@@ -395,6 +395,44 @@ class _SplitCommand:
         return next((m for m in self._WORD.finditer(text) if self._NOISE.sub("", m.group()) in self._commands), None)
 
 
+class _Unless:
+    """A pattern that is not looked for in a text with a certain beginning. It counts all the same where
+    the text up to the match leaves a quote open, since that beginning may be a decoy, and where the text
+    does not close all its brackets: that is no statement, but a piece to put into one."""
+
+    def __init__(self, beginning: str, pattern: str):
+        self._beginning = re.compile(beginning)
+        self.pattern = re.compile(pattern)
+
+    def search(self, text: str):
+        m = self.pattern.search(text)
+        if not m or not self._beginning.match(text):
+            return m
+        before = text[:m.start()]
+        cut_off = text.count("(") > text.count(")")
+        return m if cut_off or before.count("'") % 2 or before.count('"') % 2 else None
+
+
+class _Climb:
+    """Steps out of a directory, but not a relative link or import: ![a](../../../b.png). There the
+    first step is part of a longer name, which no file system takes for a step."""
+
+    _LINK = re.compile(r"(?:\]\(\s?|\b(?:src|href|poster)\s?=\s?[\"']|\b(?:from|import)\s?[\"']|\b(?:require|import)\s?\(\s?[\"'])$")
+
+    def __init__(self, pattern: str):
+        self.pattern = re.compile(pattern)
+        self._steps = re.compile(r"[/\\.]*")
+
+    def search(self, text: str):
+        pos = 0
+        while True:
+            m = self.pattern.search(text, pos)
+            if not m or not self._LINK.search(text[max(0, m.start() - 20):m.start()]):
+                return m
+            steps = self._steps.match(text, m.start())
+            pos = steps.end() if steps else m.end()
+
+
 class _Containing:
     """A pattern that cannot match unless the text contains one of the strings in *any_of*
     (separated by "|"), which is much quicker to find out."""
@@ -416,7 +454,7 @@ class _FilledCommand(_SplitCommand):
 
     _FILL = r"(?:\$(?:[*?!\d-]|\{[a-z_@*]\w{0,20}\}|\(\s?\))|``|\^)"
     _WORD = re.compile(r"(?<![\w$^`])(?:" + _FILL + r")?[a-z]{1,10}(?:" + _FILL + r"[a-z]{1,10}){1,8}(?![\w^`])|(?<![\w$^`])[a-z]{2,10}(?:\$\(\s?\)|``)(?=\s)"
-                       r"|(?<![\w$^`])" + _FILL + r"[a-z]{2,10}(?![\w^`])")
+                       r"|(?<![\w$^`/])" + _FILL + r"[a-z]{2,10}(?![\w^`])")
     _NOISE = re.compile(_FILL)
 
     def search(self, text: str):
@@ -441,6 +479,9 @@ _OPERAND = r"(?:@{0,2}[\w.$`\[\]]{1,60}(?:\s?\([^()]{0,60}\))?|" + _QUOTED + r")
 _COMMENT = r"(?:--|\#|/\*)"
 _CUT_OFF = _COMMENT + r"[\s+-]*" + _END
 
+# A statement from its first word on is a query that somebody shows; an injection continues one.
+_WHOLE = r"\s?(?:create\s(?:table|database|index|view|or\sreplace)|select|insert\sinto|update\s\S{1,60}\sset|delete\sfrom|use\s\w{1,40}\s?;|with\s\w{1,40}\sas)\b"
+
 _SQLI = [
     ("boolean_tautology",
      re.compile(r"(?<![a-z0-9_])(?:x?or|and|having)" + _NUM + r"(?:!?=|[<>]|r?like\b)[=>]?[\s('\"]*\d"
@@ -456,14 +497,14 @@ _SQLI = [
      "Boolean tautology (OR 1=1) — authentication/logic bypass."),
     ("union_select",
      # MySQL also takes a no-break space, which arrives as a broken character, and 1e0union.
-     re.compile(r"(?:\b|(?<=\d))union[\s(\ufffd]+(?:(?:all|distinct)[\s(\ufffd]+(?:select\b|values\s?\()|values\s?\(\s?(?:['\"]|null\b|\d{1,6}\s?,)|select\ufffd"
+     _Unless(_WHOLE, r"(?:\b|(?<=\d))union[\s(\ufffd]+(?:(?:all|distinct)[\s(\ufffd]+(?:select\b|values\s?\()|values\s?\(\s?(?:['\"]|null\b|\d{1,6}\s?,)|select\ufffd"
                 r"|select\b\s*(?:$|[^\sa-z]|(?:null|all|distinct|char|concat|version|user|database)\b"
                 r"|[\w.`]{1,60}\s*(?:[,(]|from\b)))"),
      Severity.HIGH,
      "UNION SELECT — data exfiltration via SQL injection."),
     ("stacked_query",
-     re.compile(r";\s*(?:drop\s+(?:table|database|schema|user|view|index|procedure|function|login)\s"
-                r"|insert\s+into\s+\S{1,80}\s*(?:\(|values\b|select\b)|update\s+\S{1,80}\s+set\s"
+     _Unless(_WHOLE, r";\s*(?:drop\s+(?:table|database|schema|user|view|index|procedure|function|login)\s"
+                r"|insert\s+into\s+\S{1,80}\s*(?:\(|values\b|select\b)|update\s+\S{1,80}\s+set\s[^;=]{1,80}="
                 r"|delete\s+from\s+\S{1,80}\s*(?:where\b|;|--|\#|$)"
                 r"|create\s+(?:table|user|function|database|login|procedure|or\s+replace)\s"
                 r"|alter\s+(?:table|user|login|database)\s|truncate\s+table\s"
@@ -472,17 +513,17 @@ _SQLI = [
      Severity.CRITICAL,
      "Stacked query attempting a destructive SQL statement."),
     ("subquery",
-     re.compile(r"\(\s*select\s*(?:[\d'\"(*@]|case\b|[\w.`]{1,60}\s*[(,]|[\w.,`\s]{1,80}\sfrom\s)"
+     _Unless(_WHOLE, r"\(\s*select\b\s*(?:[\d'\"(*@]|case\b|[\w.`]{1,60}\s*[(,]|[\w.,`\s]{1,80}\sfrom\s)"
                 r"|;\s*select\s*(?:[\d'\"(]|(?:case|pg_sleep|sleep)\b)"),
      Severity.HIGH,
      "Nested SELECT inside a value (blind or error-based SQLi)."),
     ("sql_functions",
-     re.compile(r"(?<![.\w])sleep\s*\(\s*(?:['\"]?[\d.]+\s*['\"]?\s*[-)*,/+]|\(|if\b|select\b)"
+     re.compile(r"(?:^|=[\"']|[-=(,;+*/^|&!~<>%#]|\$\{|\b(?:x?or|and|not|select|when|then|else|by|having|where|in|r?like|div|mod|union|all|limit|return|begin|call|do|perform|if)\b)[\s@]*sleep\s*\(\s*(?:['\"]?[\d.]+\s*['\"]?\s*[-)*,/+]|\(|if\b|select\b)"
                 r"|\bbenchmark\s*\(\s*\d+\s*,"
                 r"|\b(?:pg_sleep|load_file|extractvalue|updatexml|randomblob|gtid_subset|xp_\w{1,40})\s*\("
-                r"|\bwaitfor\s+(?:delay|time)\b|\b(?:dbms|utl|ctxsys)_?\w{0,30}\.\w{1,40}\s*\("
+                r"|\bwaitfor\s+(?:delay|time)\b|\b(?!dbms_output\b)(?:dbms|utl|ctxsys)_?\w{0,30}\.\w{1,40}\s*\("
                 r"|\b(?:master\.\.|\bexec\s+)xp_\w"
-                r"|\b(?:ascii|ord|hex|unhex|length|mid|substr|substring|elt|make_set)\s*\(\s*(?:\(\s*)?(?:select|substr|mid|0x)"),
+                r"|\b(?:ascii|ord|hex|unhex|length|mid|substr|substring|elt|make_set)\s*\(\s*(?:\(\s*)?(?:select\b|(?:substr(?:ing)?|mid)\s?\(|0x)"),
      Severity.HIGH,
      "Time-based / out-of-band SQL function (blind SQLi probe)."),
     ("sql_functions",
@@ -523,7 +564,7 @@ _SQLI = [
      re.compile(r"\binto\s+(?:out|dump)file\b|\bload\s+data\s+(?:local\s+)?infile\b"), Severity.HIGH,
      "SQL statement reading or writing server files."),
     ("order_by_probe",
-     re.compile(r"['\")\d]\s*(?:order|group)\s+by\s+(?:\d+\s*(?:,\s*\d+\s*){0,30}(?:--|\#|/\*|;|$|&\w)|[\w,`\s]{1,60}\shaving\s)"),
+     re.compile(r"['\")\d]\s*(?:order|group)\s+by\s+(?:\d+\s*(?:,\s*\d+\s*){0,30}(?:--|\#|/\*|;|$|&\w)|[\w,`\s]{1,60}\shaving\s(?!(?:count|sum|avg|min|max)\s?\())"),
      Severity.MEDIUM,
      "ORDER BY / GROUP BY probe used to count columns."),
     # The first quote in the value closes the string and a comment ends the query.
@@ -602,13 +643,15 @@ _SQLI = [
      "SQL comment terminator used to cut off the rest of a query."),
 ]
 
+_MONGO_SHELL = r"\s?db\.\w{1,40}\.\w{1,40}\s?\("
+
 _NOSQL = [
     ("operator_injection",
-     re.compile(r"\[\s*\$(?:ne|eq|gte?|lte?|n?in|regex|where|exists|x?or|nor|and|not|expr|type|mod|elemmatch)\s*\]"
+     _Unless(_MONGO_SHELL, r"\[\s*\$(?:ne|eq|gte?|lte?|n?in|regex|where|exists|x?or|nor|and|not|expr|type|mod|elemmatch)\s*\]"
                 r"|(?:^|[{,\[=(\s])\s?['\"]?\$(?:ne|gte?|lte?|regex|where)['\"]?\s*:"),
      Severity.HIGH, "MongoDB query operator in user input (authentication bypass)."),
     ("operator_injection",
-     re.compile(r"(?:^|[{,\[=(\s])\s?['\"]?\$(?:n?in|eq|exists|or|nor|and|not|expr|function|accumulator)['\"]?\s*:"),
+     _Unless(_MONGO_SHELL, r"(?:^|[{,\[=(\s])\s?['\"]?\$(?:n?in|eq|exists|or|nor|and|not|expr|function|accumulator)['\"]?\s*:"),
      Severity.MEDIUM, "MongoDB query operator in user input."),
     ("js_injection",
      re.compile(r"^[^'\"]{0,300}['\"]\s*\)?\s*(?:;\s*return\b|(?:\|\||&&)\s*(?:" + _QUOTED + r"|[\d.]+|this\.\w{1,40})\s*={2,3})"),
@@ -654,9 +697,13 @@ _EVENTS = (r"on(?:error|load\w{0,8}|unload|(?:dbl|aux)?click|mouse\w{2,6}|pointe
            r"|input|change|submit|toggle|begin|start|finish|animation\w{3,9}|transition\w{3,6}|drag\w{0,5}|drop|wheel|scroll|show"
            r"|copy|cut|paste|before\w{3,12}|touch\w{3,6}|resize|hashchange|message|pageshow|play\w{0,4}|canplay)")
 
+# A page that loads a script lying next to it: <script src="./app.js" defer></script>
+_OWN_SCRIPT = (r"(?!\s*script\s(?:(?:type=\"module\"|async|defer)\s)?src=\"(?:\./)?(?:(?:js|src|assets)/)?[\w-]{1,40}(?:\.min)?\.m?js\""
+               r"(?:\s(?:type=\"module\"|async|defer)){0,2}\s?>\s?</script>)")
+
 _XSS = [
     ("script_tag",
-     re.compile(r"<\s*script(?:\s*/|\s+[\w:-]{1,40}\s*=|[\s>]*\s*[^\s<]{0,60}[(=;{`\[+])|['\">]\s*<\s*script[\s>]"),
+     re.compile(r"<" + _OWN_SCRIPT + r"\s*script(?:\s*/|\s+[\w:-]{1,40}\s*=|[\s>]*\s*[^\s<`]{0,60}(?:[(=;{\[+]|(?!(?<=`<script>)`(?:[\s.,;:!?)]|$)(?![^\r]{0,300}</\s?script))`))|['\">]\s*<" + _OWN_SCRIPT + r"\s*script[\s>]"),
      Severity.HIGH, "Inline <script> tag."),
     ("script_tag",
      re.compile(r"<\s?script\b[^<>]{1,120}>\s?(?:alert|confirm|prompt|eval)\s?[(`]|<\s?script\b[^<>]{0,120}>[^<]{0,80}?\b(?:onerror|throw)\b|<\s?scr(?:\u0131|i\u0307)pt[\s>/]"),
@@ -664,7 +711,7 @@ _XSS = [
     ("script_tag", re.compile(r"<\s*script[\s>]"), Severity.LOW,
      "Mention of a <script> tag."),
     ("event_handler",
-     re.compile(r"<[a-z!?/][^<>]*[\s/\"'\x00-\x1f]on[a-z]{3,40}\s*="
+     re.compile(r"<[a-z!?/][^<>]*[\s/\"'\x00-\x1f]on[a-z]{3,40}\s*=(?!\s?\{[\w.]{1,60}\})"
                 r"|['\"][\s/]*(?:[a-z-]{1,30}(?:\s?=\s?[^\s\"'<>]{0,40})?\s){0,3}" + _EVENTS + r"\s*=\s*[\"'\w]"
                 r"|(?<![.\w$])" + _EVENTS + r"=[\"']?(?!(?:async\s+)?function\b)[\w.\[\]]{1,60}\s?[(`=]"),
      Severity.HIGH, "HTML event-handler attribute carrying script."),
@@ -675,7 +722,7 @@ _XSS = [
                 r"|\bdata\s*:\s*(?:text/html|image/svg\+?\s?xml|application/xhtml)[^,<>]{0,60},"),
      Severity.HIGH, "Script URI used as an attribute or parameter value."),
     ("js_uri",
-     re.compile(r"(?:j\s?a\s?v\s?a|v\s?b)\s?s\s?c\s?r\s?i\s?p\s?t\s?:(?!\s*void\s*\()\s*[^\s\"'<>]{0,80}[(`=/\[]"),
+     re.compile(r"(?:j\s?a\s?v\s?a|v\s?b)\s?s\s?c\s?r\s?i\s?p\s?t\s?:(?!\s*void\s*\(|\s?`(?:``|[\s.,;)]))\s*[^\s\"'<>]{0,80}[(`=/\[]"),
      Severity.MEDIUM, "javascript: URI scheme."),
     ("svg_vector", _Seq(r"<\s*svg[\s>/]", r"<[^<>]*\bon\w{3,30}\s*=|^[^<>]*\bon\w{3,30}\s*="), Severity.HIGH,
      "SVG-based XSS vector."),
@@ -738,13 +785,15 @@ _XSS = [
 
 _CMD_PATH = r"(?:/(?:usr/)?(?:local/)?s?bin/)"
 # Unmistakable commands, and ones that are also ordinary words (cat, id, find).
-_CMD_STRONG = (r"(?:whoami|wget|curl|ifconfig|ipconfig|uname|netstat|nslookup|powershell|pwsh|bash|systeminfo|tasklist"
+_CMD_STRONG = (r"(?:whoami|wget|curl|ifconfig|ipconfig|uname|netstat|nslookup|powershell(?!\s\d)|pwsh|bash|systeminfo|tasklist"
                r"|ncat|chmod|busybox|phpinfo|cmd\.exe)\b(?!\s*=|-|\s\|\s)")
 _CMD_WORD = r"(?:ls|cat|id|nc|sh|ps|dir|pwd|rm|ping|sleep|type|head|tail|echo|perl|python[23]?|php|ruby|net|cmd|zsh|touch|traceroute|dig|env|set|ver)"
-_CMD_ARGS = (r"(?:\s+(?:[-/\\$~*%<>'\"]|c:|\.{1,2}/)|\s*[<>;&|]\s*[-/\\$~*%&|]|\s*[<>]|\s*\$\{?ifs\b"
+# "; echo $name;" is PHP, and so is echo $row['id'].
+_PHP_VARIABLE = r"[a-z_]\w{0,40}\s?(?:;(?:\s|$)|->|\[|\.\s)"
+_CMD_ARGS = (r"(?:\s+(?:[-/\\~*%<>'\"]|\$(?!" + _PHP_VARIABLE + r")|c:|\.{1,2}/)|\s*[<>;&|]\s*[-/\\$~*%&|]|\s*[<>]|\s*\$\{?ifs\b"
              r"|\s*;?" + _END + r")(?!=)")
 _CMD_PHRASE = (r"(?:sleep\s+\d|ping\s+(?:\d|[\w-]{1,60}\.\w)|net\s+(?:user|view|localgroup|share|start|use)\b"
-             r"|echo\s[^;|&<>\n]{1,80}>|echo\s?(?:\$|[\w'\"]{1,40}\$\()|cat\s+[\w./-]{1,80}\.(?:php|conf|ini|env|txt|sh|py|log)\b)")
+             r"|echo\s[^;|&<>\n]{1,80}>|echo\s?(?:\$(?!" + _PHP_VARIABLE + r")|[\w'\"]{1,40}\$\()|cat\s+[\w./-]{1,80}\.(?:php|conf|ini|env|txt|sh|py|log)\b)")
 _CMD = r"(?:" + _CMD_PATH + r"\w|" + _CMD_STRONG + r"|" + _CMD_PHRASE + r"|" + _CMD_WORD + _CMD_ARGS + r")"
 
 # What a command follows: a separator, or the start of the value where it is the whole value.
@@ -785,18 +834,26 @@ _PHP_PROOF = r"(?:" + _PHP_CALL + r"|phpinfo|print(?:_r)?|var_dump|md5|sleep|die
 _SCRIPT = r"[\w./\\-]{1,60}\.(?:py|pl|php|rb|sh|js|vbs|ps1|bat|elf)\b"
 _FOLDER = r"/(?:etc|home|tmp|var|usr|opt|root|proc|dev|s?bin|srv|mnt|boot|lib|sys|app|www)/"
 
+# "```sh" and "#!/bin/sh" are the first line of a program that is shown, not a value cut off by a line break.
+_ONE_WORD = r"^(?!```|#!/)\S{0,300}[ ]?[\r\n]\s*"
+
+# A program that begins with a definition, and neither reads the request nor runs commands.
+_PROGRAM = (r"(?!(?:function|class|namespace|use|\$\w{1,40}\s?=|//|/\*|\#|for|foreach|if)(?![^\r]{0,600}?(?:\$_(?:get|post|request|cookie|server|files)"
+            r"|\b(?:system|(?:shell_)?exec|passthru|popen|proc_open|pcntl_exec|eval|assert|create_function|call_user_func\w{0,6}|base64_decode|str_rot13|include|require|file_put_contents|phpinfo)\b)))")
+
 _CMDI = [
     ("shell_metachars",
-     re.compile(r"(?:;|\||&&|&\s|(?:^|=)&|=`)\s*" + _CMD + r"|&\s*" + _CMD_STRONG + r"|=\s?`" + _CMD_WORD + r"\b[^`]{0,200}`|(?<![\w\s])[|;]\s?id\s?[|;]"
+     # "run: | curl" is a block of YAML, "f($x); echo 'y'" is PHP.
+     re.compile(r"(?:;(?!(?<=\);)\s?echo\s)|(?<!: )\||&&|&\s|(?:^|=)&|=`)\s*(?!(?:head|tail)\s-(?:n\s?)?\d{1,4}\s?(?:$|\|))" + _CMD + r"|&\s*" + _CMD_STRONG + r"|=\s?`" + _CMD_WORD + r"\b[^`]{0,200}`|(?<![\w\s])[|;]\s?id\s?[|;]"
                 r"|[;|&]\s*\{\s*" + _CMD_WORD + r"\s*,"),
      Severity.CRITICAL, "Shell metacharacter chaining into a command."),
     ("newline_command",
-     re.compile(r"^\S{0,300}[ ]?[\r\n]\s*" + _CMD), Severity.HIGH,
+     re.compile(_ONE_WORD + _CMD), Severity.HIGH,
      "Line break followed by a shell command."),
     ("command_substitution",
      re.compile(r"\$\(\(\s*\d+\s*[ *+-]\s*\d+\s*\)\)|\$\(\s*echo\b|[(.]`echo\s[^`]{0,200}`[).]"
                 r"|\$\(\s*(?:" + _CMD_PATH + r"|" + _CMD_STRONG + r"|" + _CMD_WORD + r"(?:\)|" + _CMD_ARGS + r")|" + _CMD_PHRASE + r")"
-                r"|(?:^|[=;|&'\"@])\s?`\s*(?:" + _CMD_PATH + r"|" + _CMD_STRONG + r"|" + _CMD_WORD + r"\b)[^`]{0,200}`(?:[;&'\"|]|" + _END + r")"),
+                r"|(?:^|[=;|&'\"@])\s?`\s*(?:" + _CMD_PATH + r"|" + _CMD_STRONG + r"|" + _CMD_WORD + r"(?=[\s`;|&/<>$]))[^`]{0,200}`(?:[;&'\"|]|" + _END + r")"),
      Severity.HIGH, "Command substitution $(...) / backticks."),
     ("shell_expansion",
      re.compile(r"\$\{?ifs\b|\(\)\s*\{\s*:\s*;?\s*\}\s*;"), Severity.HIGH,
@@ -820,18 +877,18 @@ _CMDI = [
                 r"|\bpowershell(?:\.exe)?\s[^|;&]{0,80}-e(?:nc|ncodedcommand)?\s[a-z0-9+/=]{16}"),
      Severity.HIGH, "Windows batch or download command."),
     ("windows_command",
-     re.compile(r"\binvoke-(?:expression|webrequest|restmethod|command)\b|\bnew-object\s(?:system\.)?net\.webclient\b"),
+     re.compile(r"\binvoke-(?:expression|webrequest|restmethod|command)\b\s?(?:-\w|[$('\"{;|&]|https?:|\w{1,20}[:/\\(]|$)|\bnew-object\s(?:system\.)?net\.webclient\b"),
      Severity.MEDIUM, "PowerShell cmdlet that downloads or runs code."),
     ("script_upload",
      re.compile(r"\bfilename\s?=\s?\"[^\"]{0,200}\.(?:php\d?|phtml|phar|jspx?|aspx?|ashx|cgi)(?:[.\s:;%$][^\"]{0,30})?\""),
      Severity.MEDIUM, "Upload of a file the server might run."),
     ("code_execution",
      re.compile(r"(?<![.\w])(?:system|shell_exec|passthru|popen|proc_open|exec)\s*\(\s*['\"$](?!\s*\))"
-                r"|\bphpinfo\s*\(\s*\)|<\?php\s|\bos\.(?:system|popen)\s*\(|\bruntime\.getruntime\s*\("),
+                r"|\bphpinfo\s*\(\s*\)|<\?php\s" + _PROGRAM + r"|\bos\.(?:system|popen)\s*\(|\bruntime\.getruntime\s*\("),
      Severity.MEDIUM, "Server-side code calling a shell."),
     # From the start of a value, so that text which mentions a function is left alone.
     ("code_execution",
-     re.compile(r"(?:^|[=;])\s?@?" + _PHP_CALL + r"\s?\(\s?[^\s()][^\r\n]{0,300}?\)\s?;?\s?(?:$|&)"
+     re.compile(r"(?:^|;|(?<! )=)\s?@?" + _PHP_CALL + r"\s?\(\s?[^\s()][^\r\n]{0,300}?\)\s?;?\s?(?:$|&)"
                 r"|\(\s?['\"]?" + _PHP_CALL + r"['\"]?\s?\)\s?\(|['\"]\s?\.\s?['\"]\w{0,20}['\"]\s?\)\s?\("
                 r"|<\?(?:=|\s?(?:echo|print|system|eval|include|require)\b)"
                 r"|(?:^|=)\s?\$(?:\{[\w@$]{1,40}\}|[\w@$]{1,40})(?:\[[\w@$'\"-]{1,40}\]){0,3}\s?\([^()]{0,80}\)\s?;?\s?(?:$|&)"),
@@ -842,10 +899,11 @@ _CMDI = [
      Severity.MEDIUM, "Node.js code that loads a module or starts a process."),
     ("split_command", _FilledCommand(*_SPLIT_NAMES), Severity.HIGH, "Command name broken up with empty expansions."),
     ("newline_command",
-     _Containing("\n|\r", r"^\S{0,300}[ ]?[\r\n]\s*(?:" + _TOOL + _TOOL_ARG + r"|" + _WRAPPER + r"\s+" + _CMD + r"|" + _REPORTER + r"\s*(?:$|[\r\n;|&])|ps\s+(?:aux|ax|-?ef)\b)"),
+     _Containing("\n|\r", _ONE_WORD + r"(?:" + _TOOL + _TOOL_ARG + r"|" + _WRAPPER + r"\s+" + _CMD + r"|" + _REPORTER + r"\s*(?:$|[\r\n;|&])|ps\s+(?:aux|ax|-?ef)\b)"),
      Severity.HIGH, "Line break followed by a shell command."),
     ("chained_tool",
-     re.compile(_CHAIN + r"(?:" + _TOOL + _TOOL_ARG + r"|" + _REPORTER + r"(?:\s+-|\s*(?:$|[;|&)`]))|ps\s+(?:aux|ax|-?ef)\b|kill\s+-\d"
+     # "ls | sort -n" ends a pipe, and with a file named it is found by another entry.
+     re.compile(r"(?!(?<!\|)\|\s?(?:sort|uniq|cut|tr|[ef]?grep|rev|fold|comm)\s-)" + _CHAIN + r"(?:" + _TOOL + _TOOL_ARG + r"|" + _REPORTER + r"(?:\s+-|\s*(?:$|[;|&)`]))|ps\s+(?:aux|ax|-?ef)\b|kill\s+-\d"
                 r"|(?:nc|telnet)\s+(?:\d{1,3}(?:\.\d{1,3}){3}|[\w.-]{3,80}\s\d{2,5})\b|(?:systemctl|service)\s(?:start|stop|restart|status|disable)\b|ip\s(?:a|addr|link|route)\b"
                 r"|(?:w|who|last|date|hostname|df|users|groups|env|history|jobs)\s?(?:&&|\|\||;\s?(?:\#|cat\b|ls\b|id\b|whoami\b|uname\b)))"),
      Severity.HIGH, "Separator followed by a system tool with an option or a path."),
@@ -875,7 +933,7 @@ _CMDI = [
     ("command_substitution",
      _Containing(r"$(|${|`", r"\$\(\s?<\s?[/~.\w]|\$\{\s?`\s?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r")\b[^`]{0,100}`\s?\}"
                 r"|\$\(\s?(?:printf|base64|xxd|rev|expr|awk|sed|grep|seq|sort|find|tr|hostname|date)\s[-+'\"\d/$]|\$\(\s?(?:hostname|date|pwd|uptime|printenv)\s?\)"
-                r"|`\s?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r"|hostname)\b[^`]{0,100}`\.[\w-]{1,60}\.\w"),
+                r"|`\s?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r"|hostname)(?=[\s`;|&/<>$])[^`]{0,100}`\.[\w-]{1,60}\.\w"),
      Severity.HIGH, "Command substitution $(...) / backticks."),
     ("command_substitution",
      re.compile(r"[\w.]\$\(\s?(?:id|whoami|uname)\s?[;|&)]|[\w.]`\s?(?:id|whoami|uname|ifconfig)\s?`(?:&|$)"),
@@ -896,9 +954,9 @@ _CMDI = [
                 r"|ping6?\s-[cniw]\s?\d{1,5}\s\S|ps\saux\b|cat\s\w[\w-]{0,40}\.(?:php|conf|ini|env|sh|log)\s?$|(?:dir|type|del)\s(?:/\w\s){0,3}[c-z]:\\)"),
      Severity.MEDIUM, "Value that is a shell command itself."),
     ("shell_construct",
-     _Containing(r"<<|{|do |then|>", r"\bcat\s?<<<?\s?['\"]?\w|(?:^|[\s=;|&])\{,(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r"\b)|[;|&]\s?\{\s(?:\w{1,16}=\S{0,40}\s)?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r")\s|(?:^|[;|&=])\s?(?:while|until)\s[^;]{1,80};\s?do\s[^\r\n]{1,200}?;\s?done\b"
+     _Containing(r"<<|{|do |then|>", r"\bcat\s?<<<\s?['\"]?\w|[;|&(]\s?cat\s?<<\s?['\"]?\w|(?:^|[\s=;|&])\{,(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r"\b)|[;|&]\s?\{\s(?:\w{1,16}=\S{0,40}\s)?(?:" + _CMD_STRONG + r"|" + _CMD_WORD + r")\s|(?:^|[;|&=])\s?(?:while|until)\s[^;]{1,80};\s?do\s[^\r\n]{1,200}?;\s?done\b"
                 r"|(?:^|[;|&=])\s?for\s\w{1,16}\sin\s[^;]{1,80};\s?do\s[^\r\n]{1,200}?;\s?done\b|(?:^|[;|&=])\s?if\s\[{1,2}\s[^;]{1,120}\]\s?;\s?then\s"
-                r"|(?:^|[\s;|&])>{1,2}\s?(?:/dev/null\s2>&1|/(?:var/www|tmp|etc|dev/shm)/[\w./-]{1,60}|~/\.\w)"),
+                r"|(?:^|[\s;|&])>{1,2}\s?(?:/dev/null\s2>&1|/(?:var/www|tmp|etc|dev/shm)/[\w./-]{1,60}|~/\.ssh/)"),
      Severity.HIGH, "Shell construct that runs a command (loop, here-string, redirection)."),
     ("reverse_shell_hint", re.compile(r"/dev/tcp/\d|/dev/tcp/[\w.-]{1,80}/\d|\bbash\s+-i\b|\bnc\s+-e\b|\bmkfifo\s"), Severity.CRITICAL,
      "Reverse-shell construction."),
@@ -909,7 +967,7 @@ _CMDI = [
     ("windows_command",
      _Containing(r"%|if |cmd|wmic|schtasks|reg|rundll32|script|vssadmin|msiexec|powershell|pwsh", r"\bfor\s(?:/[dflr]\s){0,3}(?:\"[^\"]{0,60}\"\s|[a-z]:\\\S{0,60}\s)?%{1,2}~?[a-z]\s?in\s?\([^()]{0,80}\)\s?do\b"
                 r"|\bif\s(?:/i\s)?(?:not\s)?[^\s$(){]{1,60}\s(?:equ|neq|lss|leq|gtr|geq)\s\S{1,60}\s\S"
-                r"|\bif\s(?:/i\s)?(?:not\s)?[^\s$(){=]{1,60}\s?==\s?[^\s(){=]{1,60}\s\(?\s?@?(?:echo\s|goto\s|cmd\b|exit\s/b|set\s\w{1,30}=|ping\s|del\s|start\s|call\s:?\w{1,30}\s?$)"
+                r"|\bif\s(?:/i\s)?(?:not\s)?[^\s$(){=]{1,60}\s?==\s?[^\s(){=]{1,60}(?<!:)\s\(?\s?@?(?:echo\s|goto\s|cmd\b|exit\s/b|set\s\w{1,30}=|ping\s|del\s|start\s|call\s:?\w{1,30}\s?$)"
                 r"|%\w{1,30}:~\s?-?\d|%comspec%|\bcmd(?:\.exe)?\s(?:/\w\s){0,3}/[ckr]\b|\bwmic\s(?:/\S{1,60}\s)?(?:process|os|useraccount|service|product|qfe|cpu)\b"
                 r"|\bschtasks(?:\.exe)?\s/(?:create|run|query)\b|\breg(?:\.exe)?\s(?:query|add|save|delete)\s\"?hk(?:lm|cu|ey_)|\brundll32(?:\.exe)?\s\S{1,80},"
                 r"|\b[cw]script(?:\.exe)?\s(?://\w{1,12}\s){0,3}\S{1,80}\.(?:vbs|js|wsf)\b|\bvssadmin(?:\.exe)?\sdelete\b|\bmsiexec(?:\.exe)?\s[^|;&]{0,40}https?:"
@@ -918,7 +976,7 @@ _CMDI = [
      Severity.HIGH, "Windows batch or download command."),
     ("windows_command",
      _Containing(r"iwr|irm|curl.exe|frombase64|start-|stop-|get-|set-|remove-|copy-|add-mp|new-local|out-file", r"(?:^|[;|&=(])\s?(?:iwr|irm|curl\.exe)\s(?:-\w{1,20}\s)?['\"]?https?:|\bfrombase64string\s?\("
-                r"|(?:^|[;|&=])\s?(?:start-process|get-content|get-childitem|remove-item|set-executionpolicy|add-mppreference|set-mppreference|get-process|stop-process"
+                r"|(?:^|[;|&]|(?<! )=)\s?(?:start-process|get-content|get-childitem|remove-item|set-executionpolicy|add-mppreference|set-mppreference|get-process|stop-process"
                 r"|copy-item|start-bitstransfer|get-wmiobject|get-ciminstance|new-localuser|out-file)\s(?:[-'\"$.~/]|[a-z]:|[\w-]{1,40}[.\\/])"),
      Severity.MEDIUM, "PowerShell cmdlet that downloads or runs code."),
     # "&id" and "|id" alone are LOW, see _shell_severity. These say more about where they stand.
@@ -941,7 +999,7 @@ _CMDI = [
      re.compile(r"[;|&]\s?(?:ping\s-n\s\d|timeout\s(?:/t\s)?\d{1,5}" + _END + r"|waitfor\s/|netsh\s(?:adv)?(?:firewall|interface|wlan)\b|sc(?:\.exe)?\s(?:query|create|stop|start|delete|config)\b|icacls\s\S"
                 r"|findstr\s/|cmdkey\s/|(?:query|quser)\s?(?:user|session)?" + _END + r"|dir\s+(?:/\w|[c-z]:)|del\s+/|(?:rd|rmdir)\s+/s|taskkill\s/|echo\s+%\w{1,40}%"
                 r"|net\s(?:user|localgroup|accounts|share|view|start)(?:\s[^&|;]{0,80}/(?:add|delete|del|domain|active:\w{2,3}))?" + _END + r")"
-                r"|\[(?:system\.)?(?:diagnostics\.process|reflection\.assembly|convert|io\.file|net\.webrequest|activator)\]::\w|[&.]\s?\(\s?(?:gcm|get-command)\b|(?:^|[=;|&(])\s?\$env:\w{2,30}"
+                r"|\[(?:system\.)?(?:diagnostics\.process|reflection\.assembly|convert|io\.file|net\.webrequest|activator)\]::\w|[&.]\s?\(\s?(?:gcm|get-command)\b|(?:^|[;|&(]|(?<! )=)\s?\$env:\w{2,30}"
                 r"|(?:[;|&]|\$\(|&\()\s?(?:get-(?:childitem|process|service|computerinfo|localuser|aduser|command|item|location)|gci|gwmi|gps)\s?(?:[|;)]|\s[-c-z.$][:\w\\]|" + _END + r")"
                 r"|(?:^|[;|&=(])\s?iex\s?[$(\"'&]|(?:^|=)net\s(?:user|localgroup)\s[^&|;=]{1,80}\s/(?:add|delete|del|domain)\b"
                 r"|(?:^|=)(?:ipconfig|tasklist|whoami|systeminfo)\s/\w{1,12}" + _END),
@@ -954,8 +1012,8 @@ _CMDI = [
                 r"|(?:[?&;]|[{,]\s?\")(?:cmd|command|exec|entrypoint)(?:=|\"\s?:\s?\")(?:/bin/)?(?:(?:ba|da|z|k)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh|nc|ncat)(?:\"|" + _END + r")"),
      Severity.MEDIUM, "Parameter for a command that holds one."),
     ("server_side_include",
-     re.compile(r"<!--\s?\#\s?(?:exec\s+(?:cmd|cgi)\s?=|include\s+(?:virtual|file)\s?=\s?['\"]?(?:/|\.\.)|printenv\b)"),
-     Severity.HIGH, "Server-side include that runs a command or reads a file."),
+     re.compile(r"<!--\s?\#\s?(?:(?:exec|include|echo|config|fsize|flastmod)\s\w{1,20}\s?=|printenv\b)|<esi:(?:include|inline|vars|assign|eval|debug|try|choose)\b"),
+     Severity.HIGH, "Server-side or edge-side include that runs a command, reads a file or shows a variable."),
     # Backslash and letter as typed: some programs turn them into a line break later.
     ("escaped_newline",
      re.compile(r"(?:^|=)[\w.:'\"-]{0,60}(?:\\[nr]){1,2}\s?(?:" + _CMD_PATH + r"\w|(?:" + _CMD_SHORT + r"(?:\s[-/|>][^&=]{0,200})?|(?:curl|wget|sleep|ping|cat|nslookup|echo)\s[^&=]{1,200})(?:\\[nr]|\s?[;\#|])?" + _END + r")"),
@@ -982,20 +1040,19 @@ _CODE = [
                 r"|(?:^|[\s?&=])-d\s?\+?(?:allow_url_(?:include|fopen)|auto_(?:prepend|append)_file|disable_functions|open_basedir|cgi\.force_redirect)\b"
                 r"|\bconstructor\.constructor\s?\(|\.constructor\s?\(\s?['\"]\s?return\b|(?:^|[=;'\"])\s?function\s?\(\s?['\"]\s?return\b"
                 r"|['\"]\.execute\s?\(\s?\)|@(?:grabconfig|grabresolver|asttest)\s?\(|<%\s?(?:eval|execute(?:global)?)[\s(]+request\b"
-                r"|<!--\s?\#\s?(?:(?:exec|include|echo|config|fsize|flastmod)\s\w{1,20}\s?=|printenv\b)|<esi:(?:include|inline|vars|assign|eval|debug|try|choose)\b"
                 r"|(?:^|=)\s?[=+@-][^|\r\n]{0,60}\|\s?'[^']{1,80}'\s?![a-z]{1,3}\d"),
      Severity.HIGH, "Program code that the application would have to run."),
     ("code_injection",
      re.compile(r"\bsubprocess\.(?:popen|check_output|check_call|call|run|getoutput)\s?\(|\bopen\s?\(\s?['\"]/(?:etc|proc|var|home|root)/|(?:^|=)globals\s?\(\s?\)\s?\["
                 r"|(?:^|[=;'\"(.{])\s?@?(?:print|echo|die|exit|var_dump|print_r|printf|exit)[\s(@]{1,3}(?:(?:md5|sha1|phpinfo|getenv|file_get_contents|system|shell_exec|passthru|php_uname|phpversion"
-                r"|getcwd|get_current_user|scandir|ini_get|chr|call_user_func)\s?\(|`|\$_(?:get|post|request|cookie|server)\b)"
+                r"|getcwd|get_current_user|scandir|ini_get|chr|call_user_func)\s?\(|(?<!die )`|\$_(?:get|post|request|cookie|server)\b)"
                 r"|(?:^|[=;])\s?(?:include|require)(?:_once)?[\s(]+['\"](?:/(?:etc|proc|tmp|var)/|https?:|ftp:|php:|data:)"
                 r"|\b(?:kernel\.(?:system|exec|spawn|open)|io\.popen|os\.execute|loadstring)\s?[('\"]|(?:^|=)%x[({|]\w"
                 r"|^(?:global\.)?process\.(?:env|exit|cwd|kill|pid|version)\b[\w.]{0,60}(?:\([^()]{0,20}\))?\s?;?\s?$"
                 r"|(?:^|[=;('\"])\s?require\s?\(\s?['\"](?:node:)?(?:fs|os|net|vm|http|dns)['\"]\s?\)\s?\.\s?\w"
                 r"|^(?:while|for)\s?\(\s?(?:;;|[!+-]{0,3}[\w\[\]'\"`]{1,12}|new date)\s?\)\s?(?:;|\{\s?\}|$)"
                 r"|\bgroovy\.(?:lang|util)\.\w|\bgroovyshell\b|<%@\s?(?:page|import|language|webhandler)\b|(?:^|[=;'\"(])\s?response\.write\s?\(\s?[\d'\"(]"
-                r"|\bsystem\.diagnostics\.process\b|<cf(?:execute|script|file|query|http|output)\b"
+                r"|\bsystem\.diagnostics\.process(?:startinfo)?(?:\]::|\.start\b|\s?\()|<cf(?:execute|script|file|query|http|output)\b"
                 r"|^=(?:hyperlink|importxml|importdata|importhtml|importfeed|webservice)\s?\(\s?['\"]"),
      Severity.MEDIUM, "Program code given as a value."),
 ]
@@ -1016,7 +1073,7 @@ _SETTINGS = r"(?:conf|cnf|cfg|config|ini|env|properties|log|err|pid|sock|sqlite3
 _LOG_NAME = r"(?:[\w.-]{0,40}(?:access|error)[_-]?logs?|passwd|shadow|my\.cnf)"
 
 _TRAVERSAL = [
-    ("dot_dot_slash", re.compile(_UP + r"{3}|(?:^|[=/\\])" + _UP + r"{2}|(?:\.\.2f){3}"), Severity.HIGH,
+    ("dot_dot_slash", _Climb(_UP + r"{3}|(?:^|[=/\\])" + _UP + r"{2}|(?:\.\.2f){3}"), Severity.HIGH,
      "Directory traversal sequence."),
     # One step is enough in a parameter (?file=../config.php), where relative links are
     # rare; images, styles and scripts are the exception.
@@ -1032,7 +1089,7 @@ _TRAVERSAL = [
     ("dot_dot_slash", re.compile(_UP + r"{2}"), Severity.LOW,
      "Relative path climbing two directories."),
     ("sensitive_file",
-     re.compile(r"[/\\]etc[/\\]{1,4}(?:passwd|shadow|master\.passwd|sudoers)|(?:boot|win)\.ini\b|/proc/(?:self|\d+)/(?:environ|cmdline|fd|maps|status)"
+     re.compile(r"[/\\]etc[/\\]{1,4}(?:passwd|shadow|master\.passwd|sudoers)|(?<![\s`(])(?:boot|win)\.ini\b|/proc/(?:self|\d+)/(?:environ|cmdline|fd|maps|status)"
                 r"|win(?:dows|nt)[/\\]{1,4}(?:system\.ini|repair[/\\]|system32[/\\]{1,4}(?:drivers|config|cmd\.exe))"
                 r"|\.ssh/(?:id_|authorized_keys)|\.aws/credentials|" + _VALUE + r"/{0,4}web-inf/"
                 r"|" + _VALUE + r"[/\\]{0,4}(?:private/)?etc[/\\]{1,4}(?:hosts|issue|group|motd|fstab|crontab|passwd|shadow)(?:\x00|" + _END + r")"),
@@ -1129,7 +1186,7 @@ _OPEN = r"(?:\{\{|[$#*@%]\{|<%=?|\{%|@\()"
 
 _SSTI = [
     ("template_expr",
-     re.compile(r"(?:\{\{|[#*%]\{|<%=?|@\()[^{}<>]{0,20}?\d\s*[*+/-]\s*'?\d|\$\{\s*'?\d+'?\s*[*]\s*'?\d+'?\s*\}"
+     re.compile(r"(?:\{\{|[#*%]\{|<%=?|@\((?![^{}<>]{0,20}\[))[^{}<>]{0,20}?\d\s*[*+/-]\s*'?\d|\$\{\s*'?\d+'?\s*[*]\s*'?\d+'?\s*\}"
                 r"|" + _OPEN + r"[^{}<>]{0,80}?(?:__(?:class|globals|init|import|builtins|mro|subclasses)__|\bsubclasses\b"
                 r"|java\.|\bgetruntime\b|\bgetclass\(|\bos\.(?:system|popen)\(|\bfilter\(.system|#_?\w{1,30}\s*=)"
                 r"|\{\{[^{}<>]{0,80}?(?:\b_self\b|\bconstructor\b|\bcycler\b|\blipsum\b|\bjoiner\b|\|\s?attr\s?\("
@@ -1190,7 +1247,7 @@ _XXE = [
     ("internal_subset", re.compile(r"<!doctype\s+[^<>\[]{1,200}\["), Severity.MEDIUM,
      "XML document defining its own DTD."),
     ("external_entity",
-     re.compile(r"\bxmlns:\w{1,20}\s?=\s?['\"]\s?https?://www\.w3\.org/2001/xinclude"), Severity.HIGH,
+     re.compile(r"\bxmlns:\w{1,20}\s?=\s?['\"]\s?https?://www\.w3\.org/2001/xinclude[^\r\n]{0,300}?<\s?\w{1,20}:include\b"), Severity.HIGH,
      "XML external entity or XInclude."),
     ("stylesheet_injection",
      re.compile(r"<xsl:[a-z-]{2,30}\s[^<>]{0,200}(?:\b(?:document|unparsed-text|doc)\s?\(\s?['\"](?:/|\.\./|\w{2,8}:)|\bsystem-property\s?\(|\bphp:function(?:string)?\s?\()"
@@ -1248,7 +1305,7 @@ _CRLF = [
                 r"|^\S{0,1000}(?:\r\n|\n){2}\s*<(?:html|script|body|svg|img)\b"),
      Severity.HIGH, "Line break followed by an HTTP header (response splitting)."),
     ("protocol_injection",
-     re.compile(r"^\S{0,1000}[ ]?[\r\n]\s*(?:(?:get|post|head|put|delete|options)\s\S{1,300}\shttp/\d|mail\sfrom\s?:\s?<|rcpt\sto\s?:\s?<"
+     re.compile(r"^(?!```)\S{0,1000}[ ]?[\r\n]\s*(?:(?:get|post|head|put|delete|options)\s\S{1,300}\shttp/\d|mail\sfrom\s?:\s?<|rcpt\sto\s?:\s?<"
                 r"|auth\s(?:login|plain)\b|[a-z]\w{0,9}\s(?:append|select|login|list|fetch)\s[\"\w])"),
      Severity.HIGH, "Line break followed by a second HTTP request or a mail command."),
     ("protocol_injection",
@@ -1403,7 +1460,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "chained_tool": [(), ("; | && -wrapper",), ("; | &&",)],
     "chained_command": [("; | & $(",)],
     "command_parameter": [("= \"", "cmd command exec run shell entrypoint")],
-    "server_side_include": [("<!--", "#")],
+    "server_side_include": [("<!-- <esi:",)],
     "escaped_newline": [("\\n \\r",)],
     "reverse_shell_hint": [("/dev/tcp/ -i -e mkfifo", "/dev/tcp/ bash nc mkfifo")],
     "dot_dot_slash": [(".. 0x2e", "/ \\ 0x 2f"), (".. 0x2e", "= :", "/ \\ 0x"), ("filename", "../ ..\\"), (".. 0x2e", "/ \\ 0x")],

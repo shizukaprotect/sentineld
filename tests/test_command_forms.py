@@ -30,6 +30,7 @@ ATTACKS = [
     ("a;gci c:\\", "windows_command"), ("a;$env:USERNAME", "windows_command"), ("[Diagnostics.Process]::Start('a')", "windows_command"),
     ("&(gcm wh*)", "windows_command"), ("tasklist /v", "windows_command"),
     # other ways in
+    ("<!--#printenv -->", "server_side_include"), ('<esi:include src="http://a.example/"/>', "server_side_include"),
     ('<!--#exec cmd="ls" -->', "server_side_include"), ('<!--#include virtual="/etc/hosts" -->', "server_side_include"),
     ("a\\nid\\n", "escaped_newline"), ("\\r\\n/bin/ls", "escaped_newline"), ("\\nsleep 5", "escaped_newline"),
     ("{${sleep(9)}}", "code_execution"), ("a'.phpinfo().'", "code_execution"), ("a';echo md5(7);'", "code_execution"),
