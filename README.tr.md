@@ -425,7 +425,7 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
   saldırı gibi görünür.
 - **Değerler tek dosya içinde izlenir,** `correlator` da isteği takip etmez, türe göre eşleştirir.
 - **Loglar:** AWS yük dengeleyicileri yönlendiren adresi (Referer) kaydetmez. Parola denemesi yalnızca 401 veya 403
-  durum kodundan (bir de WordPress'te) kesin anlaşılır; diğer sitelerde belirtilerden çıkarılır ve bu, yalnızca yapay trafikle
+  durum kodundan (bir de WordPress'te) kesin anlaşılır; diğer sitelerde belirtilerden çıkarılır ve bu, yalnızca yapay ziyaretçilerle
   sınandı. 14 günde 20'den az deneme fark edilmez; çok sayıda gerçek girişin arasına, birçok adrese seyrekçe yayılan denemeler de öyle.
   Doğru ve yanlış parolaya aynı durum kodu ve boyutla yanıt veren sitede, her denemeden sonra bir sayfa açan saldırgan ziyaretçiye
   benzer. `/graphql` gibi ortak bir adrese yapılan giriş, ancak URL'de adı geçiyorsa görülür.

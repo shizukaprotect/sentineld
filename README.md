@@ -428,7 +428,7 @@ There is no production traffic in these numbers. Method, more data and what is m
 - **Values are followed within one file,** and `correlator` matches by type, not by tracing a request.
 - **Logs:** AWS load balancers do not record the referrer. Password guessing is known for certain only from status
   401 or 403 (and on WordPress) and otherwise concluded, which was
-  [tested on made-up traffic only](benchmarks/README.md#password-guessing-that-the-status-does-not-show). Fewer than 20 tries in 14 days
+  [tested with made-up visitors only](benchmarks/README.md#password-guessing-that-the-status-does-not-show). Fewer than 20 tries in 14 days
   go unnoticed, as do attempts spread thinly over many addresses among many real logins. Where right and wrong passwords get answers
   of one status and size, a guesser who opens a page after each try looks like a visitor. A login inside a shared address such as
   `/graphql` is seen only if the URL names it.

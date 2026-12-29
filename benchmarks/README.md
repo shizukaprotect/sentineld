@@ -402,6 +402,11 @@ logs, for offices and mobile networks where 20 people mistype within 6 hours. Wh
 each try, and spread guessing, where right and wrong passwords get the same status and size; and spread guessing on small sites
 whose other pages are not in the log. With `--follow`, less is found in the first days, until enough people have logged in to show what an answer means.
 
+**On real servers,** 29 December 2026: a site with three kinds of logins (form shown again, JSON, redirect back) behind Nginx, HAProxy and lighttpd, whose
+logs were read. Visitors and guessers were still programs of ours, for 6 minutes. All 36 addresses that guessed (from 5 tries a second to one in 14 s) were found,
+and none of the 711 harmless ones was accused, nor would `block` have named one: people who mistype or give up, offices behind one address, monitoring.
+Spread guessing, 30 addresses with 4 tries each, was reported for 4 of the 9 logins.
+
 ## Read these numbers with care
 
 - The same author wrote the bundled corpus and the signatures. The holdout was not
