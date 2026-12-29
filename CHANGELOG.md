@@ -1,15 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
-- The HTML report says when a log could not be read to its end, and explains XPath injection and the findings of `--ml`.
-- `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
-- Stopping `logs --follow` right after it started no longer ends in an error on an IIS log.
-- Scanning is 1.4 to 2.3 times as fast as before with the same findings, and faster than 1.4.0 on addresses, user agents,
-  log lines and form values, although many signatures were added. Long text is about as fast as in 1.4.0.
-- Large JSON bodies are scanned in pieces, up to twice as fast as in 1.4.0, with the same findings. When a name is given twice
-  in an object, both values are scanned on their own.
-- Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
+Logs that were clean before may show new findings: many more attack forms are known.
+
+### Logs
+
 - More log formats are recognised by themselves: HAProxy, Envoy and Istio, Squid, Uvicorn, Caddy's text output, CloudFront, and
   the JSON of Google Cloud and Azure load balancers, Azure Front Door, API Gateway, Akamai and Fastly; also behind what
   syslog, journald, Docker or Kubernetes put in front. Where a visitor could have written a status or an address into the
@@ -22,10 +18,60 @@
 - Lines that start with the site's name (`vhost_combined`) or came through syslog are no longer read with that name, or
   the month, as the client's address. Quotes that a server logged as they came, or a blank or very long
   user name, no longer make a line unreadable.
-- `CONTRIBUTING.md` and forms for false alarms, missed attacks and bugs.
-- A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
-- The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
-- `python -m sentineld` works.
+- `logs` and `block` read several logs as one, in the order of time, also rotated and compressed ones (gzip, bzip2, xz):
+  `sentineld logs access.log*`. What a damaged or endless file left out is reported, with exit code 2. In Python: `LogFiles`.
+- `logs --since` and `--until` look at a part of a log: `24h`, `7d`, `2026-12-01`, `2026-12-01T14:30+03:00`. In Python:
+  `LogAnalyzer(period=...)`.
+- `--log-format` for `logs`, `block` and `panel`: reads any other text log, described with the Nginx `log_format` or Apache
+  `LogFormat` that wrote it. In Python: `LogAnalyzer(log_format=...)`.
+- `logs --follow --notify URL`: a summary of the alerts for a webhook, as JSON or as text for Slack, Discord or ntfy, at most
+  once a minute. Counts and kinds of attack are sent, addresses only with `--notify-addresses`, and nothing from the log's text.
+- `logs --html report.html` also writes a report in plain words, in English or Turkish (`--lang tr`), as one file that loads
+  nothing and runs no scripts. In Python: `sentineld.html_report.Report`.
+- The HTML report says when a log could not be read to its end, and explains XPath injection and the findings of `--ml`.
+
+### Password guessing
+
+- Password guessing is also noticed where a wrong password is answered with 200, 400, 422 or 429, or with a redirect back to the login
+  page: `likely_password_guessing` and `likely_credential_spray`, MEDIUM, or LOW if a program such as a monitoring check would look
+  the same. The outcome is concluded from the answers and from what visitors do next. `block` lists the address at MEDIUM.
+- Slow password guessing is noticed from 20 tries in 14 days, also where it is answered with 401 or 403.
+- Logs joined out of order, such as `cat access.log access.log.1 | sentineld logs -`, no longer make requests of different
+  hours or days look like a burst or like password guessing.
+
+### Detection
+
+- Fewer false alarms on text with code: the first line of a shown script, relative links and imports, whole SQL and MongoDB queries,
+  event handlers of React, PHP programs that only calculate, PowerShell commands, .NET types and file names mentioned in a sentence.
+- More SQL injection: stacked statements that run a procedure, copy files or change settings, slow queries without a delay function,
+  conditions that compare a function, column or server variable with itself, `is null`, `between`, `in (…)`, `case when 4=4`, arithmetic
+  after a quote (`'-0#`), and more system catalogues. New techniques: `heavy_query`, `quote_operator`; for NoSQL
+  `query_operator` and `server_script`. A number followed by `'` is LOW.
+- More script injection: leaving an attribute or a tag (`"><b>`), strings closed with `}` or a backtick, functions reached by an indirect
+  spelling, and scripts that send away the cookie. New techniques: `markup_breakout`, `data_theft`.
+- More command injection: short commands after an address or set off by brackets or quotes (`192.0.2.1||id`, `a;(id)`), a parameter such as
+  `cmd` or `exec` that holds a command (`command_parameter`, MEDIUM), more Unix, Windows and PowerShell tools after a separator, scripts
+  started by name, server-side includes, a written-out `\n` before a command, and PHP calls inside a string.
+- More paths and files: `..` and `/` behind `%%32%%66`, `0x2e`, control characters or longer UTF-8, encoded dots in a request path,
+  full paths of settings, log and source files on Linux, macOS and Windows, network shares, shell histories, and `jar:`, `classpath:`
+  and more `file:` addresses. New techniques: `server_file`, `windows_file` and `encoded_dot_segment`, all MEDIUM.
+- More paths: `/etc/./passwd`, folders of Windows servers, one `../` that leads to a settings file, and copies such as `index.php.bak`.
+- More disguises: names put together from pieces (`'al'+'ert'`), names left behind by a filter (`scrscriptipt`), entities encoded twice,
+  SVG animations, and serialised PHP, .NET and Python objects in Base64 (`dotnet_object`, `python_object`).
+- Remote file inclusion: a parameter such as `template` or `file` that names a script on another server is MEDIUM. `?url=`, `?next=`
+  and `?page=` with an ordinary address are left alone.
+- More template expressions (`template_object`): Jinja, Twig, Smarty, ERB, Pug, Freemarker, Velocity, Spring, OGNL, Razor, Mako, Template
+  Toolkit and Jelly, when they reach for the server's objects, files or commands. `{{ user.name }}` stays LOW.
+- Program code as a value (`code_injection`): PHP, Python, JavaScript, Ruby, Groovy, Lua, ASP and ColdFusion, and formulas that
+  start a program from a spreadsheet. Server-side and edge-side includes have one name, `server_side_include`.
+- XInclude under any prefix and XSLT stylesheets that read files or call functions (`stylesheet_injection`), and a new class `xpath`.
+- A header after a line break in the path, or after a written-out `\r\n`, and one more form of LDAP filters.
+- Other request headers are also checked for markup that runs scripts and for paths that leave a directory.
+- `--ml` for `scan` and `logs`, `ml=True` in Python: a small trained model also judges the values that no signature
+  reported. Off by default. See [`ml/`](ml/README.md).
+
+### Source code
+
 - `agents run` follows request data through Python code from file to file: from `views.py` through imports, helpers and methods to
   the SQL statement, shell command, `eval` or unsafe loading in `db.py`. The message names the way, `views.py:4 -> db.py:9`.
   The same goes for the functions of one file, and for a statement that is put together in several steps.
@@ -33,54 +79,30 @@
   Together with that, the scan of Python code takes no longer than before.
 - The same for JavaScript, TypeScript and PHP, through `require`, `import`, functions, classes and PHP includes, to SQL, commands, code and
   `unserialize`. Paths, addresses, redirects and HTML are still followed within one file.
-- Releases get a wheel, an sdist and `SHA256SUMS`.
+
+### Speed
+
+- Scanning is 1.4 to 1.6 times as fast as in 1.4.0 on addresses, user agents, log lines and searches, although many signatures were
+  added. Long text is about as fast as before.
+- Large JSON bodies are scanned in pieces, up to twice as fast as in 1.4.0, with the same findings. When a name is given twice
+  in an object, both values are scanned on their own.
+- Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
+
+### Running it
+
 - `sentineld.middleware`: watches the requests of a Flask, Django, FastAPI or other WSGI or ASGI app from the inside, form
   fields and JSON included. It writes to the log or calls a function of yours, and never blocks or changes a request.
-- `logs --follow --notify URL`: a summary of the alerts for a webhook, as JSON or as text for Slack, Discord or ntfy, at most
-  once a minute. Counts and kinds of attack are sent, addresses only with `--notify-addresses`, and nothing from the log's text.
-- Logs joined out of order, such as `cat access.log access.log.1 | sentineld logs -`, no longer make requests of different
-  hours or days look like a burst or like password guessing.
-- Password guessing is also noticed where a wrong password is answered with 200, 400, 422 or 429, or with a redirect back to the login
-  page: `likely_password_guessing` and `likely_credential_spray`, MEDIUM, or LOW if a program such as a monitoring check would look
-  the same. The outcome is concluded from the answers and from what visitors do next. `block` lists the address at MEDIUM.
-- Slow password guessing is noticed from 20 tries in 14 days, also where it is answered with 401 or 403.
-- `logs` and `block` read several logs as one, in the order of time, also rotated and compressed ones (gzip, bzip2, xz):
-  `sentineld logs access.log*`. What a damaged or endless file left out is reported, with exit code 2. In Python: `LogFiles`.
+- The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
+- A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
+- `python -m sentineld` works.
+- Releases get a wheel, an sdist and `SHA256SUMS`.
+- `CONTRIBUTING.md` and forms for false alarms, missed attacks and bugs.
+
+### Fixed
+
+- `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
+- Stopping `logs --follow` right after it started no longer ends in an error on an IIS log.
 - `block` no longer warns about the unused end of a log that IIS is still writing.
-- `logs --since` and `--until` look at a part of a log: `24h`, `7d`, `2026-12-01`, `2026-12-01T14:30+03:00`. In Python:
-  `LogAnalyzer(period=...)`.
-- `--log-format` for `logs`, `block` and `panel`: reads any other text log, described with the Nginx `log_format` or Apache
-  `LogFormat` that wrote it. In Python: `LogAnalyzer(log_format=...)`.
-- `logs --html report.html` also writes a report in plain words, in English or Turkish (`--lang tr`), as one file that loads
-  nothing and runs no scripts. In Python: `sentineld.html_report.Report`.
-- More command injection: short commands after an address or set off by brackets or quotes (`192.0.2.1||id`, `a;(id)`), a parameter such as
-  `cmd` or `exec` that holds a command (`command_parameter`, MEDIUM), more Unix, Windows and PowerShell tools after a separator, scripts
-  started by name, server-side includes, a written-out `\n` before a command, and PHP calls inside a string.
-- More paths and files: `..` and `/` behind `%%32%%66`, `0x2e`, control characters or longer UTF-8, encoded dots in a request path,
-  full paths of settings, log and source files on Linux, macOS and Windows, network shares, shell histories, and `jar:`, `classpath:`
-  and more `file:` addresses. New techniques: `server_file`, `windows_file` and `encoded_dot_segment`, all MEDIUM.
-- More disguises: names put together from pieces (`'al'+'ert'`), names left behind by a filter (`scrscriptipt`), entities encoded twice,
-  SVG animations, and serialised PHP, .NET and Python objects in Base64 (`dotnet_object`, `python_object`).
-- More paths: `/etc/./passwd`, folders of Windows servers, one `../` that leads to a settings file, and copies such as `index.php.bak`.
-- Other request headers are also checked for markup that runs scripts and for paths that leave a directory.
-- Remote file inclusion: a parameter such as `template` or `file` that names a script on another server is MEDIUM. `?url=`, `?next=`
-  and `?page=` with an ordinary address are left alone.
-- More SQL injection: stacked statements that run a procedure, copy files or change settings, slow queries without a delay function,
-  conditions that compare a function, column or server variable with itself, `is null`, `between`, `in (…)`, `case when 4=4`, arithmetic
-  after a quote (`'-0#`), and more system catalogues. New techniques: `heavy_query`, `quote_operator`; for NoSQL
-  `query_operator` and `server_script`. A number followed by `'` is LOW.
-- More template expressions (`template_object`): Jinja, Twig, Smarty, ERB, Pug, Freemarker, Velocity, Spring, OGNL, Razor, Mako, Template
-  Toolkit and Jelly, when they reach for the server's objects, files or commands. `{{ user.name }}` stays LOW.
-- Program code as a value (`code_injection`): PHP, Python, JavaScript, Ruby, Groovy, Lua, ASP and ColdFusion, and formulas that
-  start a program from a spreadsheet. Server-side and edge-side includes have one name, `server_side_include`.
-- More script injection: leaving an attribute or a tag (`"><b>`), strings closed with `}` or a backtick, functions reached by an indirect
-  spelling, and scripts that send away the cookie. New techniques: `markup_breakout`, `data_theft`.
-- XInclude under any prefix and XSLT stylesheets that read files or call functions (`stylesheet_injection`), and a new class `xpath`.
-- A header after a line break in the path, or after a written-out `\r\n`, and one more form of LDAP filters.
-- Fewer false alarms on text with code: the first line of a shown script, relative links and imports, whole SQL and MongoDB queries,
-  event handlers of React, PHP programs that only calculate, PowerShell commands, .NET types and file names mentioned in a sentence.
-- `--ml` for `scan` and `logs`, `ml=True` in Python: a small trained model also judges the values that no signature
-  reported. Off by default. See [`ml/`](ml/README.md).
 
 ## 1.4.0
 
