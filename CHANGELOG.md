@@ -10,6 +10,11 @@
   the JSON of Google Cloud and Azure load balancers, Azure Front Door, API Gateway, Akamai and Fastly; also behind what
   syslog, journald, Docker or Kubernetes put in front. Where a visitor could have written a status or an address into the
   line, it is not used.
+- The log formats were tried on logs of real servers: 250,000 lines of public Apache and Nginx logs, sample lines of 14
+  products, and 5,500 requests with attacks sent to Nginx, HAProxy, lighttpd and Uvicorn. New from that: IIS lines without
+  their heading, Apache's `ssl_request_log`, a list of addresses behind the site's name, IPv6 clients that end in `::`, more JSON names
+  (`response`, `routeKey`), and every header that HAProxy captures is searched. The advice for HAProxy is now `req.fhdr`, since
+  `req.hdr` keeps only what follows the last comma.
 - Lines that start with the site's name (`vhost_combined`) or came through syslog are no longer read with that name, or
   the month, as the client's address. Quotes that a server logged as they came, or a blank or very long
   user name, no longer make a line unreadable.

@@ -1,6 +1,6 @@
 """
 Text access logs that are neither Common/Combined nor W3C: HAProxy, Envoy and Istio, Squid,
-Uvicorn and Caddy's console output, and what a log collector puts in front of a line.
+Uvicorn, Caddy's console output, Apache's ssl_request_log, and what a log collector puts in front of a line.
 
 Some of these programs write a visitor's quotes as they came, so a visitor can make a line look
 as if it had other fields. Fields are therefore read from the side that the server wrote. Where
@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
-from .log_formats import bare_address, is_address, parse_json, parse_time, split_balancer_request
+from .log_formats import bare_address, is_address, parse_json, parse_time, split_balancer_request, split_request
 
 Parts = Dict[str, Any]
 
@@ -22,7 +22,7 @@ Parts = Dict[str, Any]
 def parse_text(text: str) -> Optional[Parts]:
     """The parts of a line in one of the formats of this module, or None."""
     return (_parse_haproxy(text) or _parse_envoy(text) or _parse_squid(text) or _parse_uvicorn(text)
-            or _parse_caddy(text))
+            or _parse_caddy(text) or _parse_ssl_request(text))
 
 
 def _parts(ip: str, time: Any, request: Tuple[str, str], status: int, size: int = 0, **more: Any) -> Parts:
@@ -44,11 +44,30 @@ _HAPROXY_ESCAPE = re.compile(r"#([0-9A-F]{2})")
 _CAPTURED = re.compile(r"\{([^{}]*)\}")
 _AGENT_LIKE = re.compile(r"[A-Za-z][\w.+-]{0,60}/\d")
 _LINK_LIKE = re.compile(r"https?://", re.IGNORECASE)
+# The name of a site, an address, languages, or a list of media types.
+_PLAIN_CAPTURE = re.compile(r"(?:[\w.:;=*+-]|, ?)*$|[\w.*+-]+/[\w.*+-]+(?:;\s?[\w=.]+)*(?:, ?[\w.*+-]+/[\w.*+-]+(?:;\s?[\w=.]+)*)*$")
 
 
 def unescape_haproxy(value: str) -> str:
     """HAProxy writes quotes, "#" and control bytes as "#" and two digits."""
     return _HAPROXY_ESCAPE.sub(lambda m: chr(int(m[1], 16)), value)
+
+
+def _captured_headers(blocks: Iterable[str]) -> Tuple[str, Optional[str]]:
+    """(referrer, user agent). Which headers are captured is up to the administrator, and the log does not name them."""
+    referer, agent = "", None
+    others = []
+    for value in (unescape_haproxy(v) for block in blocks for v in block.split("|")):
+        if agent is None and _AGENT_LIKE.match(value):
+            agent = value
+        elif not referer and _LINK_LIKE.match(value):
+            referer = value
+        elif not _PLAIN_CAPTURE.match(value):
+            others.append(value)
+    # Neither the name of a site nor what a browser sends: whatever header it was, it has to be looked at.
+    if others and agent is None:
+        agent = others.pop(0)
+    return referer or (others[0] if others else ""), agent
 
 
 def _parse_haproxy(text: str) -> Optional[Parts]:
@@ -64,14 +83,7 @@ def _parse_haproxy(text: str) -> Optional[Parts]:
         start -= 1
     m = _HAPROXY_REQUEST.search(rest)
     request = m["request"] if m else rest[start + 1:]
-    referer, agent = "", None
-    # Which headers are captured is up to the administrator, and the log does not name them.
-    for block in _CAPTURED.findall(rest, 0, m.start("request") if m else start):
-        for value in map(unescape_haproxy, block.split("|")):
-            if agent is None and _AGENT_LIKE.match(value):
-                agent = value
-            elif not referer and _LINK_LIKE.match(value):
-                referer = value
+    referer, agent = _captured_headers(_CAPTURED.findall(rest, 0, m.start("request") if m else start))
     # What HAProxy could not read as HTTP is not in the log, so there is nothing to look at.
     target = ("", "-") if request == "<BADREQ>" else split_balancer_request(unescape_haproxy(request))
     return _parts(bare_address(head["client"]), parse_time(head["time"]), target,
@@ -152,6 +164,23 @@ def _parse_uvicorn(text: str) -> Optional[Parts]:
 
 
 # --------------------------------------------------------------------------- #
+# The second log that Apache's HTTPS example writes (ssl_request_log)
+# --------------------------------------------------------------------------- #
+
+# [time] client protocol cipher "request" size. It has no status.
+_SSL_REQUEST = re.compile(r'\[(?P<time>[^\[\]]{1,60})\] (?P<ip>\S+) (?:(?:TLS|SSL)v[\d.]+|-) \S+ "(?P<request>(?:[^"\\]|\\.)*)" (?P<size>\d+|-)$')
+_APACHE_ESCAPE = re.compile(r'\\(?:x([0-9a-f]{2})|(["\\]))')
+
+
+def _parse_ssl_request(text: str) -> Optional[Parts]:
+    m = _SSL_REQUEST.match(text)
+    if not m or not is_address(m["ip"]):
+        return None
+    request = _APACHE_ESCAPE.sub(lambda e: chr(int(e[1], 16)) if e[1] else e[2], m["request"])
+    return _parts(m["ip"], parse_time(m["time"]), split_request(request), 0, int(m["size"]) if m["size"] != "-" else 0, ua=None)
+
+
+# --------------------------------------------------------------------------- #
 # Caddy, written for a terminal
 # --------------------------------------------------------------------------- #
 
@@ -182,7 +211,7 @@ _PREFIX = re.compile("|".join((
     # "docker logs --timestamps", and the files that Kubernetes keeps of a container's output
     r"(?P<c>ISO) (?:std(?:out|err) [FP] )?",
     # "docker compose logs", and "kubectl logs --prefix"
-    r"[\w.-]{1,100} +\| ", r"\[pod/[^\]\s]{1,400}\] ")).replace("ISO", _ISO))
+    r"[\w.-]{1,100} +\| ", r"ACCESS (?=\[)", r"\[pod/[^\]\s]{1,400}\] ")).replace("ISO", _ISO))
 
 
 def unwrap(text: str) -> Optional[Tuple[str, Any]]:
@@ -203,6 +232,6 @@ def _unwrap_json(text: str) -> Optional[Tuple[str, Any]]:
         return None
     if not isinstance(data, dict):
         return None
-    line, time = (data.get("log"), data.get("time")) if "stream" in data else (
+    line, time = (data.get("log", data.get("message")), data.get("time")) if "stream" in data else (
         data.get("MESSAGE"), data.get("__REALTIME_TIMESTAMP"))
     return (line.strip(), parse_time(time)) if isinstance(line, str) else None

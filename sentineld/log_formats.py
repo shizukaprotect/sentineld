@@ -31,12 +31,13 @@ _IP = ("socketip", "clientip", "remoteaddr", "remoteip", "clienthost", "clientad
        "downstreamremoteaddress")
 _FORWARDED = ("httpxforwardedfor", "xforwardedfor", "requestxforwardedfor", "xff")
 _LINE = ("request", "requestline")
+_ROUTE = "routekey"         # "GET /items": an HTTP API of AWS logs only this unless told otherwise
 _FULL_TARGET = ("originalrequesturiwithargs", "requesturi", "clientrequesturi", "requesturl")
 _TARGET = ("requestpath", "uri", "url", "path", "clientrequestpath", "reqpath", "resourcepath")
 _QUERY = ("args", "querystring", "query", "requestquery", "querystr")
 _METHOD = ("requestmethod", "clientrequestmethod", "method", "httpmethod", "reqmethod")
 _STATUS = ("status", "statuscode", "downstreamstatus", "edgeresponsestatus", "responsecode", "responsestatus",
-           "httpstatus", "httpstatuscode")
+           "httpstatus", "httpstatuscode", "response")
 _SIZE = ("bodybytessent", "bytessent", "downstreamcontentsize", "edgeresponsebytes", "responsesize", "size", "bytes",
          "responsebodysize", "responselength", "sentbytes", "responsebytes", "responsebodybytes", "totalbytes")
 _AGENT = ("httpuseragent", "useragent", "requestuseragent", "clientrequestuseragent", "agent", "ua")
@@ -203,6 +204,8 @@ def _target(fields: Dict[str, Any]) -> Optional[Tuple[str, str]]:
         return split_request(line)
     if target is None:
         target = first(_TARGET)
+    if target is None and _ROUTE in fields:
+        return split_request(_text(fields[_ROUTE]))
     if target is None:
         return None
     query = first(_QUERY)
@@ -256,6 +259,25 @@ _DAY = re.compile(r"\d{4}-\d\d-\d\d[ \t]")
 _IIS = "date time sip csmethod csuristem csuriquery sport csusername cip csuseragent csreferer scstatus scsubstatus scwin32status timetaken"
 _IIS_COLUMNS = {len(names): names for names in (tuple(_IIS.split()), tuple(_IIS.replace(" csreferer", "").split()))}
 
+# Other columns, told by what is in them: site, computer and server address before the method, protocol, cookie, referrer
+# and host around the user agent. IIS writes a space inside a value as "+", so a visitor cannot add columns.
+_IIS_LINE = re.compile(
+    r"\S+ \S+ (?:W3SVC\d+ )?(?:(?![\d.]+ )[\w-][\w.-]* (?=[\da-fA-F.:%]+ [A-Z]))?(?:(?:\d{1,3}(?:\.\d{1,3}){3}|[\da-fA-F:.]*:[\da-fA-F:.%]*) )?"
+    r"(?P<csmethod>[A-Za-z_-]{3,20}) (?P<csuristem>[/*]\S*) (?P<csuriquery>\S+) (?P<sport>\d{1,5}) (?P<csusername>\S+) (?P<cip>[\da-fA-F.:]+)(?:%\w+)? "
+    r"(?:HTTP/[\d.]+ )?(?P<csuseragent>\S+) (?P<more>(?:\S+ ){0,3}?)(?P<scstatus>\d{3}) (?P<scsubstatus>\d{1,3}) (?P<scwin32status>\d{1,10})"
+    r"(?: \d+){0,4}(?: (?P<xforwardedfor>(?=[\da-fA-F,+]*[.:])[\da-fA-F.:,+]+|-)(?: \d+)?)?$")
+
+
+def _guess_iis(text: str) -> Optional[Dict[str, str]]:
+    m = _IIS_LINE.match(text)
+    if not m or not is_address(m["cip"]):
+        return None
+    row = {k: v or "-" for k, v in m.groupdict().items()}
+    row["date"], row["time"] = text.split(" ", 2)[:2]
+    row["csreferer"] = next((v for v in row.pop("more").split() if v.startswith(("http://", "https://"))), "-")
+    return row
+
+
 # CloudFront has a heading in every file, which "cat" or a collector may have dropped. Columns are only added at the end.
 _CLOUDFRONT = tuple((
     "date time xedgelocation scbytes cip csmethod cshost csuristem scstatus csreferer csuseragent csuriquery cscookie "
@@ -296,10 +318,11 @@ class W3CReader:
         # Not split(): a decoded address may hold other kinds of space, which would shift the columns.
         values = text.split("\t" if "\t" in text else " ")
         columns = self._columns or _IIS_COLUMNS.get(len(values), ())
-        if not self._columns and len(values) >= len(_CLOUDFRONT) and _CLOUDFRONT_LINE.match(text):
+        if len(columns) != len(values) and len(values) >= len(_CLOUDFRONT) and _CLOUDFRONT_LINE.match(text):
             columns, values = _CLOUDFRONT, values[:len(_CLOUDFRONT)]
         if len(columns) != len(values):
-            return None
+            row = None if self._columns else _guess_iis(text)
+            return _w3c_parts(row) if row else None
         parts = _w3c_parts(dict(zip(columns, values)))
         if parts and not self._columns and not is_address(parts["ip"]):     # a guess at the columns
             return None
@@ -307,7 +330,7 @@ class W3CReader:
 
 
 def _w3c_parts(row: Dict[str, str]) -> Optional[Dict[str, Any]]:
-    ip, target, status = bare_address(row.get("cip", "")), _w3c_target(row), row.get("scstatus", "")
+    ip, target, status = bare_address(row.get("cip", "")).partition("%")[0], _w3c_target(row), row.get("scstatus", "")
     if ip in ("", "-") or target is None or not re.match(r"\d{3}$", status, re.ASCII):
         return None
     return {
