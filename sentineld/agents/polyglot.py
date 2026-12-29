@@ -3,6 +3,7 @@
 Nothing here is a full parser. A file becomes a flat token list in which comments
 are gone, strings are opaque and brackets know their partner. One forward walk then
 follows request input through assignments, inside one file, to dangerous calls.
+web_flow.py uses the same walk to follow it through calls into other files.
 
 Scanned files are untrusted, so all of this is iterative or depth-limited, never
 raises on malformed input, and does an amount of work proportional to the file size.
@@ -528,7 +529,7 @@ class _Val(NamedTuple):
     tclean: int = _ALL      # contexts every input part is escaped for
     dclean: int = _ALL      # the same for every part that is not constant
     text: str = ""
-    born: int = -1          # token where the input appears
+    born: int = -1          # token where the input appears; below -1 it came from another function
 
     def confirmed(self, context: int, origin: int = _SERVER | _BROWSER | _UPLOAD) -> bool:
         return self.level == 2 and not self.tclean & context and bool(self.origin & origin)
@@ -556,8 +557,8 @@ def _merge(values: List[_Val], text: str, built: bool) -> _Val:
         level, origin = max(level, v.level), origin | v.origin
         tclean, dclean = tclean & v.tclean, dclean & v.dclean
         dyn, built = dyn or v.dyn, built or v.built
-        if born < 0 or v.confirmed(_ALL):
-            born = v.born if v.born >= 0 else born
+        if born == -1 or v.confirmed(_ALL):
+            born = v.born if v.born != -1 else born
     return _Val(level, origin, dyn, built and dyn, tclean, dclean, text[:_TEXT_LIMIT], born)
 
 
@@ -639,6 +640,10 @@ class _Flow:
         self.budget = _WORK * self.size + 20_000
         self.found: Dict[Tuple[str, int], AgentFinding] = {}
         self.used: Set[Tuple[str, int]] = set()          # rule and the input it was reported for
+        self.project: Any = None                         # a WebFlow, on the walk through all files
+        self.nonempty: Dict[int, str] = {}               # "}" -> variable that has a value in the block, on that walk
+        self.returned: Optional[List[Tuple[int, _Val]]] = None      # what the function that is walked returns, and where
+        self.included: List[str] = []                    # names of files, \\0 for the unknown parts
         self._starts = [0]
         for line in source.lines:
             self._starts.append(self._starts[-1] + len(line) + 1)
@@ -651,6 +656,12 @@ class _Flow:
     def report(self, rule: str, token: int, value: Optional[_Val] = None, reached: bool = True) -> None:
         """Report *rule* at *token*. *value* is the request input behind it, if any;
         *reached* is False when it was only seen on its way."""
+        if value and value.born < -1:
+            self.project.reached(self, rule, token, value)
+        else:
+            self._report(rule, token, value, reached)
+
+    def _report(self, rule: str, token: int, value: Optional[_Val], reached: bool) -> None:
         number, spec = self.line(token), _RULES[rule]
         if len(self.source.lines[number - 1]) > _MAX_LINE and value is None:
             return                              # generated code
@@ -681,9 +692,13 @@ class _Flow:
     # -- walking -- #
 
     def run(self) -> List[AgentFinding]:
+        self.walk(0, self.size)
+        return sorted(self.found.values(), key=lambda f: (f.line, f.rule))
+
+    def walk(self, start: int, stop: int) -> None:
         kind, text, words = self.kind, self.text, self.words
         handlers: Dict[str, Callable[[int], None]] = {w: getattr(self, m) for w, m in words.items()}
-        for i in range(self.size):
+        for i in range(start, stop):
             while self.frames[-1].end <= i:
                 self._leave()
             k = kind[i]
@@ -693,12 +708,15 @@ class _Flow:
                     handler(i)
                 elif i + 1 < self.size and text[i + 1] == "(" and kind[i + 1] == "(":
                     self.on_call(i)
+                    if self.project:
+                        self.project.on_call(self, i)
             elif k == "o":
                 if text[i] in _ASSIGN:
                     self.on_assign(i)
+                elif self.project and text[i] in ("++", "--"):
+                    self.project.on_count(self, i)
             elif k == "(":
                 self.on_open(i)
-        return sorted(self.found.values(), key=lambda f: (f.line, f.rule))
 
     def fold(self, word: str) -> str:
         return word
@@ -710,6 +728,10 @@ class _Flow:
         if self.text[i] == "{":
             self._enter(i)
 
+    def on_return(self, i: int) -> None:
+        if self.returned is not None and next(f for f in reversed(self.frames) if f.function) is self.frames[0]:
+            self.returned.append((i, self.value(i + 1, self.expr_end(i + 1))))
+
     def on_condition(self, i: int) -> None:
         if i + 1 < self.size and self.text[i + 1] == "(":
             end = min(self.mate[i + 1], self.size)
@@ -717,6 +739,18 @@ class _Flow:
             keys = self._equal_to_literals(i + 2, end) if self.text[end + 1:end + 2] == ["{"] else set()
             if keys:
                 self.settled[end + 1] = keys
+            if self.project and self.text[end + 1:end + 2] == ["{"]:
+                self.nonempty[self.mate[end + 1]] = self._tested(i + 2, end)
+
+    def _tested(self, a: int, b: int) -> str:
+        """The variable in ``if ($x)``, ``if (isset($x))``, ``if (!empty($x))`` and ``if ($x != '')``."""
+        if b - a > 2 and self.text[b - 2] in ("!=", "!==") and not self.text[b - 1]:
+            b -= 2
+        elif b - a > 2 and self.text[a + 1] in ("!=", "!==") and not self.text[a]:
+            a += 2
+        first = [self.fold(t) for t in self.text[a:a + 3]]
+        skip = 2 if first[:2] == ["isset", "("] else 3 if first == ["!", "empty", "("] else 0
+        return self.path_of(a + skip, b - 1 if skip else b)
 
     def _equal_to_literals(self, a: int, b: int) -> Set[str]:
         """Variables that equal some literal wherever ``x == 'a' || x == 'b'`` holds."""
@@ -761,6 +795,8 @@ class _Flow:
                 self._put(key, old)
                 continue
             before, now = old or self.source_value(key, -1), self.env.get(key)
+            if self.nonempty and self.nonempty.get(frame.end) == key:
+                before = None                   # without a value it is harmless where the block did not run
             if before is not None and now is not None and before.level and before != now:
                 self._put(key, _either([before, now]) if old else None)     # the block may not have run
             parent.undo.setdefault(key, old)
@@ -1032,7 +1068,10 @@ class _Flow:
         """An index, a call or a tagged template at *i*."""
         start, depth, parts = at
         if self.text[i] == "(":
-            return None, self.call(path, value, i, start, depth)
+            result = self.call(path, value, i, start, depth)
+            if self.project and result != _CONST:
+                result = self.project.result(self, i, result)
+            return None, result
         if self.text[i] == "`":
             return None, _CONST                                     # sql`...`, html`...`
         key = self.text[i + 1] if self.mate[i] == i + 2 and self.kind[i + 1] in "sn" else ""
@@ -1109,6 +1148,8 @@ class _Flow:
                 key, contexts = self.guard_at(i)
                 if key:
                     out.append((key, contexts))
+                elif self.project:
+                    out += self.project.guards(self, i)
         return out
 
     def _apply_guards(self, a: int, b: int) -> None:
@@ -1303,7 +1344,7 @@ _JS_FN_BLOCKS = frozenset(("if", "for", "while", "switch", "catch", "with"))
 class _JsFlow(_Flow):
     words = {"const": "on_declare", "let": "on_declare", "var": "on_declare", "of": "on_of", "if": "on_condition",
              "rejectUnauthorized": "on_tls", "dangerouslySetInnerHTML": "on_react_html", "$where": "on_where",
-             "while": "on_condition"}
+             "while": "on_condition", "return": "on_return"}
 
     def __init__(self, source: SourceFile, lexer: _Lexer):
         super().__init__(source, lexer)
@@ -1367,6 +1408,8 @@ class _JsFlow(_Flow):
         return self.canonical(".".join(reversed(names)))
 
     def source_value(self, path: str, token: int) -> Optional[_Val]:
+        if self.project and self.project.is_checked(path):
+            return None
         if _JS_SERVER.search(path) and not _JS_NOT_TEXT.search(path):
             return _tainted(_SERVER, token, _URL if _JS_SAME_HOST.search(path) else 0)
         if _JS_BROWSER.match(path):
@@ -1449,10 +1492,18 @@ class _JsFlow(_Flow):
             return key, _ALL
         if name == "startsWith":
             return self._target(i - 2)[0], _PATH | _URL
-        if name == "test" and i > 1 and self.kind[i - 2] == "r":
-            pattern = self.text[i - 2].rpartition("/")[0]
+        pattern = self._tested_pattern(i) if name == "test" else ""
+        if pattern:
             return (key, _ALL) if pattern.startswith("/^") and pattern.endswith("$") else ("", 0)
         return (key, _ALL) if _JS_ALLOWS.search(name) else ("", 0)
+
+    def _tested_pattern(self, i: int) -> str:
+        """The regular expression of ``/x/.test`` without its flags."""
+        if i < 2:
+            return ""
+        written = self.text[i - 2] if self.kind[i - 2] == "r" else ""
+        named = self.project.pattern(self, self.text[i - 2]) if self.project else ""
+        return (written or named).rpartition("/")[0]
 
     # -- statements -- #
 
@@ -1770,7 +1821,7 @@ class _PhpFlow(_Flow):
     words = {**dict.fromkeys(("if", "elseif", "while"), "on_condition"),
              **dict.fromkeys(("echo", "print"), "on_echo"), **dict.fromkeys(("die", "exit"), "on_exit"),
              **dict.fromkeys(("include", "include_once", "require", "require_once"), "on_include"),
-             "function": "on_function", "foreach": "on_foreach",
+             "function": "on_function", "foreach": "on_foreach", "return": "on_return",
              **dict.fromkeys(("curlopt_ssl_verifypeer", "curlopt_ssl_verifyhost"), "on_tls")}
 
     def __init__(self, source: SourceFile, lexer: _Lexer):
@@ -1795,6 +1846,8 @@ class _PhpFlow(_Flow):
 
     def source_value(self, path: str, token: int) -> Optional[_Val]:
         if path[:1] != "$":
+            return None
+        if self.project and path.partition(".")[0] in self.project.filtered:
             return None
         if _PHP_SOURCES.match(path):
             return _tainted(_SERVER, token, _URL if _PHP_SAME_HOST.match(path) else 0)
@@ -1867,7 +1920,8 @@ class _PhpFlow(_Flow):
         if not args:
             return "", 0
         if name == "preg_match" and len(args) > 1:
-            anchored = re.match(r"^(\W)\^.*(?:\$|\\z|\\Z)\W?[a-zA-Z]*$", self.text[args[0][0]])
+            start = r"(?:\^|\\A)" if self.project else r"\^"         # the walk through one file stays as it was
+            anchored = re.match(rf"^(\W){start}.*(?:\$|\\z|\\Z)\W?[a-zA-Z]*$", self.text[args[0][0]])
             return (self.path_of(*args[1]), _ALL) if anchored else ("", 0)
         if name not in _PHP_GUARDS and not _PHP_ALLOWS.search(name) and not _PHP_CHECKS.search(self.text[i]):
             return "", 0
@@ -1948,7 +2002,12 @@ class _PhpFlow(_Flow):
     def on_include(self, i: int) -> None:
         if i and self.text[i - 1] in ("->", "::", "function", "?->"):
             return
-        self.check("PHP-INCLUDE", i, self.value(i + 1, self.expr_end(i + 1)), _PATH)
+        name = self.value(i + 1, self.expr_end(i + 1))
+        self.check("PHP-INCLUDE", i, name, _PATH)
+        if self.project:
+            self.project.on_include(self, i, name)
+        elif name.text:
+            self.included.append(name.text)
 
     def on_tls(self, i: int) -> None:
         if self.text[i + 1:i + 2] in ([","], ["=>"]) and self.text[i + 2:i + 3] and self.text[i + 2].lower() in ("false", "0"):
@@ -2497,22 +2556,36 @@ def _scan_markup(source: SourceFile) -> List[AgentFinding]:
     return out
 
 
-def scan_polyglot(source: SourceFile) -> Tuple[List[AgentFinding], bool]:
-    """Findings for one file, and whether the work limit cut the analysis short."""
+def _is_component(source: SourceFile) -> bool:
+    return source.path.endswith((".vue", ".svelte"))
+
+
+def flow_for(source: SourceFile) -> Optional[_Flow]:
+    """A walker for a JavaScript, TypeScript or PHP file."""
     language = _language(source)
-    if language == "sh":
-        return _ShellFlow(source, source.text).run(), False
     if language == "php":
-        php = _PhpFlow(source, _PhpLexer(source.text).lex())
-        return php.run(), php.budget <= 0
+        return _PhpFlow(source, _PhpLexer(source.text).lex())
     if language != "js":
-        return [], False
-    component = source.path.endswith((".vue", ".svelte"))
+        return None
+    component = _is_component(source)
     typescript = component or source.path.endswith((".ts", ".tsx", ".mts", ".cts"))
     jsx = source.path.endswith((".js", ".jsx", ".tsx", ".mjs", ".cjs"))
     text = _scripts_only(source.text) if component else source.text
-    js = _JsFlow(source, _JsLexer(text, jsx, typescript).lex())
-    return js.run() + (_scan_markup(source) if component else []), js.budget <= 0
+    return _JsFlow(source, _JsLexer(text, jsx, typescript).lex())
+
+
+def _scan(source: SourceFile) -> Tuple[List[AgentFinding], bool, Optional[_Flow]]:
+    if _language(source) == "sh":
+        return _ShellFlow(source, source.text).run(), False, None
+    flow = flow_for(source)
+    if flow is None:
+        return [], False, None
+    return flow.run() + (_scan_markup(source) if _is_component(source) else []), flow.budget <= 0, flow
+
+
+def scan_polyglot(source: SourceFile) -> Tuple[List[AgentFinding], bool]:
+    """Findings for one file, and whether the work limit cut the analysis short."""
+    return _scan(source)[:2]
 
 
 class PolyglotSecurityAgent(Agent):
@@ -2527,13 +2600,18 @@ class PolyglotSecurityAgent(Agent):
         return None if self._targets(ctx) else "no JavaScript, PHP or shell files"
 
     def run(self, ctx: AgentContext) -> AgentOutput:
-        out = AgentOutput()
-        for source in self._targets(ctx):
+        from .web_flow import WebFlow           # it is built on the classes above
+        out, sources = AgentOutput(), self._targets(ctx)
+        web = WebFlow(sources)
+        for source in sources:
             try:
-                findings, cut_short = scan_polyglot(source)
+                findings, cut_short, flow = _scan(source)
+                web.add(source, flow)
             except RecursionError:              # must not cost the findings of the other files
                 findings, cut_short = [], True
             out.findings += findings
             if cut_short:
                 out.notes.append(f"{source.path} is too tangled to follow completely; it was scanned in part")
+        out.findings += web.finish(out.findings)
+        out.notes += web.notes
         return out
