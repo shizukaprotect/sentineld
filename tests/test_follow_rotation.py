@@ -82,3 +82,11 @@ def test_a_burst_needs_the_whole_number_within_the_window():
     live = LiveAnalyzer(burst_threshold=3, burst_window_seconds=10)
     seen = [[a["technique"] for a in live.feed(LINE.format(s, "/"))] for s in (0, 1, 20, 21, 32, 33, 34)]
     assert [i for i, names in enumerate(seen) if "request_burst" in names] == [6]
+
+
+def test_it_can_be_stopped_right_after_the_heading(tmp_path):
+    log = tmp_path / "u_ex.log"
+    log.write_text("#Fields: date time c-ip cs-method cs-uri-stem sc-status\n")
+    lines = follow(str(log))
+    assert next(lines).startswith("#Fields:")
+    lines.close()
