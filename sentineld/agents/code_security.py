@@ -12,6 +12,7 @@ from typing import Callable, Dict, Iterator, List, Optional
 from ..signatures import Severity
 from .base import Agent, AgentContext, AgentFinding, AgentOutput, SourceFile
 from .polyglot import PolyglotSecurityAgent  # noqa: F401  (part of this module's interface)
+from .python_flow import ProjectFlow
 
 H, M, L, C = Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.CRITICAL
 
@@ -445,10 +446,17 @@ def _check_call(call: ast.Call, aliases: Dict[str, str], built: Dict[str, ast.AS
 class PythonSecurityAgent(Agent):
     name = "python-security"
     team = "security"
-    description = "Python source (AST): injection, unsafe deserialisation, TLS, weak crypto"
+    description = "Python source (AST): injection, also across files, unsafe deserialisation, TLS, weak crypto"
 
     def skip_reason(self, ctx):
         return None if ctx.python_files() else "no Python files"
 
     def run(self, ctx: AgentContext) -> AgentOutput:
-        return AgentOutput([f for s in ctx.python_files() for f in scan_python(s)])
+        sources = ctx.python_files()
+        flow = ProjectFlow(sources)
+        findings: List[AgentFinding] = []
+        for source in sources:
+            findings += scan_python(source)
+            flow.add(source, source.tree)       # right away, while the tree is still at hand
+        findings += flow.finish(findings)
+        return AgentOutput(findings, notes=flow.notes)
