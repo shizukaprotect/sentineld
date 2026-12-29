@@ -26,6 +26,7 @@
   the SQL statement, shell command, `eval` or unsafe loading in `db.py`. The message names the way, `views.py:4 -> db.py:9`.
   The same goes for the functions of one file, and for a statement that is put together in several steps.
   A finding that was there before keeps its place, severity and fingerprint and only gets the way added, so baselines stay valid.
+  Together with that, the scan of Python code takes no longer than before.
 - The same for JavaScript, TypeScript and PHP, through `require`, `import`, functions, classes and PHP includes, to SQL, commands, code and
   `unserialize`. Paths, addresses, redirects and HTML are still followed within one file.
 - Releases get a wheel, an sdist and `SHA256SUMS`.
