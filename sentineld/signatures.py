@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from itertools import chain
 from operator import add
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import unquote, unquote_plus
 
 if TYPE_CHECKING:
@@ -880,7 +880,7 @@ _CMDI = [
                 r"|(?:^|[\s=;|&(<])/(?:\[b\]in|b\[i\]n|bi\[n\]|\[e\]tc|e\[t\]c|et\[c\]|\[u\]sr|u\[s\]r|us\[r\])/|(?:^|[\s=;|&(])/\w{0,4}[?*]\w{0,4}/(?:cat|sh|bash|nc|id|ls|wget|curl|whoami|passwd|shadow)\b"),
      Severity.HIGH, "Wildcards standing in for a command or file name."),
     ("argument_injection",
-     _Containing(r"-exec|-ok|checkpoint-action|--use-|--to-|--upload-|--receive-|--rsh|proxycommand|localcommand|awk|gdb|vi|git", r"\bfind\s[^;|&]{1,120}\s-(?:exec(?:dir)?|ok(?:dir)?)\s|(?:^|[\s=])-exec(?:dir)?\s[\w/]{1,40}\s|--checkpoint-action\s?=\s?exec"
+     _Containing(r"-exec|-ok|checkpoint-action|--use-|--to-|--upload-|--receive-|--rsh|proxycommand|localcommand|awk |gdb |vi |vim |git -c", r"\bfind\s[^;|&]{1,120}\s-(?:exec(?:dir)?|ok(?:dir)?)\s|(?:^|[\s=])-exec(?:dir)?\s[\w/]{1,40}\s|--checkpoint-action\s?=\s?exec"
                 r"|--(?:use-compress-program|to-command|upload-pack|receive-pack|rsh)\s?=|-o\s?['\"]?(?:proxycommand|localcommand)\s?="
                 r"|\bg?awk\s[^;|&]{0,40}\{\s?system\s?\(|\b(?:gdb|vim?)\s[^;|&]{0,60}(?:-(?:ex|c)|\+)\s?[:'\"\\]{0,3}!|\bgit\s-c\s?\w{1,20}\.\w{1,30}=\S{0,40}!?"),
      Severity.HIGH, "Program option that starts another command."),
@@ -1365,7 +1365,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "operator_injection": [("$", ": ["), ("$", ":")],
     "js_injection": [("' \"", "; || &&", "return =")],
     "filter_injection": [("= | & !", ")( )~( (| (& (~| (~&"), ("=", ")& )| )~& )~|"), (")!(", "=")],
-    "expression_injection": [("count name string substring contains starts-with doc unparsed-text position last | string-length", "( /"),
+    "expression_injection": [("count name string substring contains starts-with doc unparsed-text position last | string-length", "( |"),
                              (":: /*[",)],
     "script_tag": [("<", "script"), ("<", "script scr\u0131pt scri\u0307pt"), ("<", "script"), (":script adw-",)],
     "event_handler": [("=", "on")],
@@ -1427,7 +1427,8 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
         ("etc/ etc\\ .ini /proc/ windows/ windows\\ winnt/ winnt\\ .ssh/ .aws/ web-inf/",),
         (".git/ .svn/ .env .htaccess .htpasswd .bash_history /etc/ /proc/ /root/ /var/ /usr/local/ run/secrets/ /dev/",),
         ("/proc/ /sys/",)],
-    "private_file": [(".s .a .g .k .d .c .w .z .v .i .n .p .m .r .j wp-",), ("wp-config web.config appsettings /@fs/",),
+    "private_file": [(".ssh .aws .azure .gnupg .kube .docker .claude .codex .cursor .windsurf .continue .cline .zed .vscode .idea .aider .gemini .junie .kiro .roo"
+                      " .npmrc .netrc .pgpass .my.cnf .pypirc .git-cred .ds_store .sql wp-content/ wp-config.",), ("wp-config web.config appsettings /@fs/",),
         ("history /. .config/ -inf/ tomcat-users httpd.conf php.ini my.cnf database.yml applicationhost id_",)],
     "server_file": [("var/ usr/ opt/ srv/ home/ tmp/sess .dockerenv dev/fd library/ /app/ code/ workspace/ www/ htdocs/ apache php xampp/ lampp/",)],
     "windows_file": [(":/ :\\ %/ %\\ \\ =/", "systemdrive systemroot windir programdata programfiles appdata userprofile windows winnt inetpub xampp wamp"
@@ -1436,10 +1437,13 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "dom_proof": [("document.", "alert confirm prompt")],
     "foreign_host": [("/\\ \\/ //", ".")],
     "callback_host": [("oast interact.sh burpcollaborator dnslog ceye.io requestbin bxss.me xss.ht",)],
-    "remote_include": [("=http =ftp", "."), ("=http =ftp \"http \"ftp", "."), ("=http =ftp \"http \"ftp",), ("=http =ftp \"http \"ftp",)],
+    "remote_include": [("=http =ftp", "."), ("=http =ftp \"http \"ftp", ".", "include inc require template tpl layout theme skin module plugin partial controller file path lang locale header footer",
+                                                   ".ph .inc .txt .jsp .asp .cgi .pl .py .sh"),
+        ("=http =ftp \"http \"ftp", ".txt .inc .dat .gif .jp .png .log shell c99 r57 cmd backdoor"),
+        ("=http =ftp \"http \"ftp", "path inc _dir root globals[")],
     "stream_wrapper": [("php:// expect:// phar:// zip:// rar:// compress. glob:// ogg:// file: data:",),
         ("ssh2.",), ("file: jar: classpath unix:",)],
-    "template_expr": [("{ <% @( <# ?new() #set .__ #_memberaccess t(java.",), ("@{",), ("@{", "["), ("{{", "}}"), ("${", "}"), ("<%=", "%>")],
+    "template_expr": [("{{ #{ *{ %{ ${ $@{ @{ {% {php} {/php} <% @( <# ?new() #set .__ #_memberaccess t(java.",), ("@{",), ("@{", "["), ("{{", "}}"), ("${", "}"), ("<%=", "%>")],
     "code_injection": [("__import__ .__class__ __class__.__ {~?${ ${@ $_get $_post $_request $_cookie $_server array_ usort uasort uksort"
                         " register_ iterator_apply ob_start forward_static_call .~?chr ]( )( allow_url_ auto_prepend_ auto_append_"
                         " disable_functions open_basedir cgi.force constructor~?( '~?return \"~?return .execute @grab @asttest <% <!--"
@@ -1454,7 +1458,8 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
                         " process.env process.exit process.cwd process.kill process.pid process.version while~?( for~?( fs' fs\" os' os\""
                         " net' net\" vm' vm\" dns' dns\" http' http\" groovy <%@ response.write <cf system.diagnostics =hyperlink =import"
                         " =webservice")],
-    "template_object": [("{ <% <# [# #include #parse #evaluate #context[ $ @ t(org t(java t(com t(sun <g: xmlns:",), ("{ [= [% [# <% #foreach <jsp: @php",)],
+    "template_object": [("{{ {% {!! #{ @{ ${ *{ %{ {self {smarty_internal {$smarty {~?include {~?fetch <% <# [# #include #parse #evaluate #context[ $ @ t(org t(java t(com t(sun <g: xmlns:",),
+        ("{ [= [% [# <% #foreach <jsp: @php",)],
     "jndi_lookup": [("${ jndi:",)],
     "external_entity": [("<!entity <xi:include <!doctype",), ("xmlns:",)],
     "internal_subset": [("[", "<!doctype")],
@@ -1550,16 +1555,19 @@ def _by_pair() -> Dict[str, Tuple[Tuple[str, int], ...]]:
 
 
 _TEXTS = _by_pair()
+# The same for a piece of JSON without a quote inside a string: the quotes around its strings are no attempt to leave one.
+_TEXTS_IN_JSON = {**_TEXTS, '"': tuple((t, sum(b for texts, b in _BITS.items() if t in texts and "'" not in texts) if t == '"' else bits)
+                                       for t, bits in _TEXTS['"'])}
 _PAIRS = frozenset(_TEXTS)
 _CHECKED = [(category, sum(_BITS[texts] for texts in set(sig.needs)), sig) for sig in _SIGNATURES for category in ("", sig.category)]
 _CANDIDATES = {category: [(bits, sig) for c, bits, sig in _CHECKED if c == category] for category in {c for c, _, _ in _CHECKED}}
 
 
-def _possible(text: str, only: str = "") -> List[_Signature]:
+def _possible(text: str, only: str = "", texts: Dict[str, Tuple[Tuple[str, int], ...]] = _TEXTS) -> List[_Signature]:
     """The signatures that can match a text, of all or of one category."""
     here = 0
     for pair in chain(_PAIRS.intersection(text), _PAIRS.intersection(map(add, text, text[1:]))):
-        for t, bits in _TEXTS[pair]:
+        for t, bits in texts[pair]:
             if t in text:
                 here |= bits
     return [sig for bits, sig in _CANDIDATES[only] if bits & here == bits]
@@ -1616,28 +1624,77 @@ def _shell_severity(rx, text: str, default: Severity) -> Severity:
     return worst
 
 
+def _findings(signatures: Iterable[_Signature], matching: Callable[[_Signature], Optional[str]],
+              spaced: str, where: str) -> List[Finding]:
+    """One finding for each technique. *matching* gives the form of the text that a signature matches."""
+    out: Dict[Tuple[str, str], Finding] = {}
+    for sig in signatures:
+        category, technique, rx, sev, desc, _ = sig
+        if (category, technique) in out:
+            continue
+        text = matching(sig)
+        if text is not None:
+            if technique == "shell_metachars":
+                sev = _shell_severity(rx, text, sev)
+            out[category, technique] = Finding(category, technique, sev, desc, where, spaced[:120])
+    return list(out.values())
+
+
 def _scan_classes(raw: str, where: str, only: str = "") -> List[Finding]:
     """Match the attack signatures, or those of one category."""
-    findings: List[Finding] = []
     folded = _decode_and_fold(raw)
     spaced, stripped = _norm_forms(folded)
     forms = (spaced,) if stripped == spaced else (spaced, stripped)
     # Everything a signature may look at; joining the forms can only add candidates.
     everything = spaced if folded == spaced else " ".join((folded, *forms))
-    seen = set()
-    for category, technique, rx, sev, desc, _ in _possible(everything, only):
-        if (category, technique) in seen:
-            continue
+
+    def matching(sig: _Signature) -> Optional[str]:
         # Line-break signatures need the text before whitespace is collapsed.
-        text = next((t for t in ((folded,) if technique in _MULTILINE else forms) if rx.search(t)), None)
-        if text is not None:
-            seen.add((category, technique))
-            if technique == "shell_metachars":
-                sev = _shell_severity(rx, text, sev)
-            findings.append(Finding(
-                category, technique, sev, desc, where, spaced[:120],
-            ))
-    return findings
+        return next((t for t in ((folded,) if sig.technique in _MULTILINE else forms) if sig.matcher.search(t)), None)
+
+    return _findings(_possible(everything, only), matching, spaced, where)
+
+
+# A long JSON document has nearly every text of _NEEDS somewhere, so nearly every signature would run over all of it.
+# In pieces, few signatures are worth running on each. The overlap keeps what lies on a border.
+_PIECE, _OVERLAP = 800, 300
+
+
+def _in_pieces(text: str, multiline: Optional[bool], plain_quotes: bool) -> Set[int]:
+    """The ids of the signatures that match in one of the pieces: all, or only those that need the line breaks, or
+    only the others. A piece begins and ends where the text does not, so the whole text has the last word."""
+    settled: Set[int] = set()
+    out: Set[int] = set()
+    for start in range(0, max(1, len(text) - _OVERLAP), _PIECE):
+        piece = text[start:start + _PIECE + _OVERLAP]
+        for sig in _possible(piece, "", _TEXTS_IN_JSON if plain_quotes and '\\"' not in piece else _TEXTS):
+            if id(sig) in settled or multiline is not None and (sig.technique in _MULTILINE) != multiline:
+                continue
+            if sig.matcher.search(piece):
+                settled.add(id(sig))
+                if sig.matcher.search(text):
+                    out.add(id(sig))
+    return out
+
+
+_LAYOUT = re.compile(r"[ \t]*[\r\n][ \t\r\n]*")
+
+
+def _scan_document(raw: str, where: str) -> List[Finding]:
+    """What scan_payload finds, for a long and valid JSON document whose fields are also scanned one by one. Only a
+    match that reaches over more than one field and more than _OVERLAP characters can be missed."""
+    # A string in JSON cannot contain a line break as such, so these only indent the document.
+    folded = _decode_and_fold(_LAYOUT.sub(" ", raw))
+    spaced, stripped = _norm_forms(folded)
+    plain_quotes = raw.count('"') == folded.count('"')      # decoding made none
+    if folded == spaced == stripped:
+        matches = [(spaced, _in_pieces(spaced, None, plain_quotes))]
+    else:
+        matches = [(folded, _in_pieces(folded, True, plain_quotes)), (spaced, _in_pieces(spaced, False, plain_quotes))]
+        if stripped != spaced:
+            matches.append((stripped, _in_pieces(stripped, False, plain_quotes)))
+    attacks = _findings(_SIGNATURES, lambda sig: next((text for text, ids in matches if id(sig) in ids), None), spaced, where)
+    return _scan_evasion(raw, where, any(f.severity >= Severity.MEDIUM for f in attacks)) + attacks
 
 
 def _text(value) -> str:
@@ -1678,7 +1735,8 @@ def _body_values(body: str) -> List[str]:
     text = body.strip()
     if text[:1] in ("{", "["):
         try:
-            todo = [json.loads(text)]
+            # An object becomes a list of its names and values, so that a name given twice keeps both values.
+            todo = [json.loads(text, object_pairs_hook=lambda pairs: [x for pair in pairs for x in pair])]
         except (ValueError, RecursionError):
             return []
         out: List[str] = []
@@ -1686,9 +1744,6 @@ def _body_values(body: str) -> List[str]:
             node = todo.pop()
             if isinstance(node, str):
                 out.append(node)
-            elif isinstance(node, dict):
-                out.extend(node)
-                todo.extend(node.values())
             elif isinstance(node, list):
                 todo.extend(node)
         return out
@@ -1698,7 +1753,8 @@ def _body_values(body: str) -> List[str]:
 def _with_fields(whole: str, values: List[str], where: str, ml: bool = False) -> List[Finding]:
     """Scan *whole* and each field. Some signatures depend on where a value
     starts, and a quote in an earlier field must not hide an attack in a later one."""
-    best = {(f.category, f.technique): f for f in scan_payload(whole, where)}
+    is_document = len(whole) > 2 * _PIECE and bool(values) and whole.lstrip()[:1] in ("{", "[")
+    best = {(f.category, f.technique): f for f in (_scan_document if is_document else scan_payload)(whole, where)}
     for value in dict.fromkeys(values):
         inside = _from_base64(value)
         if _HARMLESS.fullmatch(value) and not inside:
