@@ -38,8 +38,9 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from enum import IntEnum
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
+from itertools import chain
+from operator import add
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 from urllib.parse import unquote, unquote_plus
 
 if TYPE_CHECKING:
@@ -437,17 +438,11 @@ class _Climb:
 
 class _Containing:
     """A pattern that cannot match unless the text contains one of the strings in *any_of*
-    (separated by "|"), which is much quicker to find out."""
+    (separated by "|"). A shorter way to give a signature its only condition, see _NEEDS."""
 
     def __init__(self, any_of: str, pattern: str):
         self.any_of = any_of.split("|")
         self.pattern = re.compile(pattern)
-
-    def search(self, text: str):
-        for t in self.any_of:
-            if t in text:
-                return self.pattern.search(text)
-        return None
 
 
 class _JoinedText:
@@ -1473,7 +1468,7 @@ _MULTILINE = {"newline_command", "header_injection", "protocol_injection"}
 # contain nothing of the kind. One entry per listing of a technique, in the order above.
 # An entry is a list of conditions that must all hold; a condition is a list of texts
 # separated by spaces, one of which must be present. "~" stands for a space inside such
-# a text, LF and CR for a line break.
+# a text, "~?" for one that may be there, LF and CR for a line break, SLICE for ":~", HOME for "~/".
 # This only saves time: a signature without an entry always runs. tests/test_prefilter.py
 # proves from each pattern that it cannot match a text that fails its conditions.
 _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
@@ -1499,7 +1494,7 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
         ("' \"", "-> #> @> <@ ? or and"),
         ("or and having where || &&", "= like is < !", "@ ( 0x ' \""),
         ("' \"", "or and having where || &&"),
-        ("or and || && where", "= < > like is in or"),
+        ("or and || && where", "= < > like is in or", "-- # /* where true false"),
         ("or and || &&", "( @@", "= < > like regexp between in is"),
         ("when if( if~( elt( elt~( nullif decode", "= < >")],
     "schema_enumeration": [("information_schema sqlite_master sys pg_catalog all_ user_ mysql.user rdb$",),
@@ -1520,29 +1515,50 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "img_onerror": [("<", "=", "onerror")],
     "html_injection": [("iframe style object embed applet", "srcdoc expression binding behavio data"),
                        ("<", "meta base style"),
-                       ("datasrc ?import text/x-scriptlet livescript: xmlns:xss vmlframe bgsound layer applet link formaction import $.getscript [",)],
+                       ("datasrc ?import text/x-scriptlet livescript: xmlns:xss vmlframe bgsound layer applet link formaction import $.getscript [color [size [font [img [url",)],
     "indirect_call": [("` [", "call apply [] window self top parent globalthis frames"),
-                      ("settimeout setinterval document. window.",), ("( [ `", "alert confirm prompt eval [ function settimeout setinterval")],
+                      ("settimeout setinterval document. window.",), ("( [ `", "alert confirm prompt eval [' [\" [` [~' [~\" [~` function settimeout setinterval")],
     "js_breakout": [("( `", "' \" eval", "alert confirm prompt eval fetch import print"), ("( `", "alert confirm prompt eval fetch import")],
     "markup_breakout": [("<", ">", "' \" </")],
     "data_theft": [("document.cookie localstorage sessionstorage innerhtml location",)],
     "stylesheet_injection": [("<xsl: <msxsl: <xalan: <lxslt: xmlns:",), ("<?xml-stylesheet",)],
     "shell_metachars": [("; | & =` =~`",)],
+    "pipe_to_shell": [("|",)],
     "newline_command": [("LF CR",)],
-    "command_substitution": [("$( `",), (), ("$( `", "id whoami uname ifconfig")],
+    "command_substitution": [("$( `",), ("$( ${ `",), ("$( `", "id whoami uname ifconfig")],
     "shell_expansion": [("$ifs ${ifs ()",)],
-    "split_command": [("' \" \\ $@",)],
-    "shell_glob": [("/", "? * [")],
-    "shell_construct": [("<( <<< {cat, {ls, {curl, {wget, {nc, {ping, {echo, ()",)],
+    "split_command": [("' \" \\ $@",), ("$ ^ ``",)],
+    "shell_glob": [("/", "? * [", "?? cat head tail less more nl tac xxd"),
+                   ("/", "* [ ?", "bin/ etc/ proc/ root/ [b]in/ b[i]n/ bi[n]/ [e]tc/ e[t]c/ et[c]/ [u]sr/ u[s]r/ us[r]/"
+                                  " /cat /sh /bash /nc /id /ls /wget /curl /whoami /passwd /shadow")],
+    "shell_construct": [("<( <<< {cat, {ls, {curl, {wget, {nc, {ping, {echo, ()",),
+                        ("cat~?<< {, ;~?{~ |~?{~ &~?{~ do~ then >~?/ >~?HOME",)],
     "windows_command": [("% exist defined errorlevel certutil bitsadmin regsvr32 mshta iex .downloadstring powershell",),
-                        ("invoke- net.webclient",), (), (),
-                        ("; | & $( ]:: gcm get- $env: iex net~ ipconfig tasklist whoami systeminfo",)],
+                        ("invoke- net.webclient",),
+                        ("for~ SLICE %comspec% ~equ~ ~neq~ ~lss~ ~leq~ ~gtr~ ~geq~ == cmd wmic schtasks reg~ reg.exe rundll32 cscript wscript vssadmin"
+                         " msiexec powershell pwsh", "% if~ cmd wmic schtasks reg~ reg.exe rundll32 cscript wscript vssadmin msiexec powershell pwsh"),
+                        ("iwr irm curl.exe frombase64 start- stop- get- set- remove- copy- add-mp new-local out-file",),
+                        ("; | & $( ]:: gcm get- $env: iex net~ ipconfig tasklist whoami systeminfo",
+                         "ping~ timeout waitfor netsh sc~ sc.exe icacls findstr cmdkey query quser dir~ del~ rd~ rmdir taskkill echo~ net~ ]:: gcm get- $env:"
+                         " gci gwmi gps iex ipconfig tasklist whoami systeminfo")],
     "argument_injection": [(), ("-output -post-file -body-file -upload-file -use-askpass -init-script -eval-command",)],
     "script_upload": [("=", '"', ".", "filename")],
     "code_execution": [("( <?php", "system exec passthru popen proc_open phpinfo getruntime <?php"),
-                       ("( <?",), ("child_process process. ._load function",), ("${ ' \" filter", "( echo filter")],
-    "chained_tool": [(), ("; | && -wrapper",), ("; | &&",)],
+                       ("( <?", "<? $ ') \") '~) \"~) system exec passthru popen sockopen proc_open eval assert create_function call_user_func base64_decode gz rot13 _contents readfile show_source"
+                        " highlight_file curl_ unserialize move_uploaded_file ini_set putenv"),
+                       ("child_process process. ._load function",),
+                       ("${ ' \" filter", "echo filter phpinfo print var_dump md5 sleep die exit system exec passthru popen sockopen proc_open eval assert create_function call_user_func base64_decode gz rot13 _contents readfile show_source"
+                        " highlight_file curl_ unserialize move_uploaded_file ini_set putenv")],
+    "chained_tool": [("; | & $( =` =~`",),
+                     ("; | && -wrapper", "apt dnf yum pacman pip~ pip3~ docker kubectl helm ansible terraform tcpdump nmap masscan crontab useradd usermod userdel"
+                                         " iptables ssh scp rsync tmux vi~ vim~ nano gdb strace cpulimit bridge -wrapper"),
+                     ("; | &&", "dig~ tracert tracepath arp~ sudo su~ route openssl grep awk sed~ cut~ sort~ head~ tail~ strings~ od~ xxd nl~ export shutdown expr"
+                                " which command~ test~ [~- source .~ python perl php ruby sh~ cscript ./ tftp ftpget ftpput cd~ /tmp/ /shm/ more~ less~ tac~")],
     "chained_command": [("; | & $(",)],
+    "wrapped_command": [("sudo doas nohup setsid trace xargs env timeout stdbuf sh~- command builtin exec eval time nice"
+                         " whoami wget curl ifconfig ipconfig uname netstat nslookup powershell pwsh bash systeminfo tasklist ncat chmod busybox phpinfo cmd.exe",)],
+    "command_value": [("bin/ ls~ rm~ chmod~ chown~ cp~ mv~ mkdir~ ps~ uname~ ifconfig~ netstat~ df~ du~ cat~ tac~ less~ more~ head~ tail~ nl~ xxd~"
+                       " strings~ touch~ dir~ curl~ wget~ nc~ ncat~ telnet~ ping~ ping6~ type~ del~",)],
     "command_parameter": [("= \"", "cmd command exec run shell entrypoint")],
     "server_side_include": [("<!-- <esi:",)],
     "escaped_newline": [("\\n \\r",)],
@@ -1555,31 +1571,41 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
     "private_file": [(".s .a .g .k .d .c .w .z .v .i .n .p .m .r .j wp-",), ("wp-config web.config appsettings /@fs/",),
         ("history /. .config/ -inf/ tomcat-users httpd.conf php.ini my.cnf database.yml applicationhost id_",)],
     "server_file": [("var/ usr/ opt/ srv/ home/ tmp/sess .dockerenv dev/fd library/ /app/ code/ workspace/ www/ htdocs/ apache php xampp/ lampp/",)],
-    "windows_file": [(":/ :\\ %/ %\\ \\ =/",)],
+    "windows_file": [(":/ :\\ %/ %\\ \\ =/", "systemdrive systemroot windir programdata programfiles appdata userprofile windows winnt inetpub xampp wamp"
+                                                 " appserv program~files php apache mysql nginx tomcat logs users \\\\")],
     "path_climb": [("../ ..\\ ..;",)],
     "dom_proof": [("document.", "alert confirm prompt")],
     "foreign_host": [("/\\ \\/ //", ".")],
     "callback_host": [("oast interact.sh burpcollaborator dnslog ceye.io requestbin bxss.me xss.ht",)],
-    "remote_include": [("=", "://", "."), (":/", "= :", "."), (":/", "= :"), (":/", "= :")],
-    "stream_wrapper": [(":// data:text/plain base64,pd data:application",),
+    "remote_include": [("=http =ftp", "."), ("=http =ftp \"http \"ftp", "."), ("=http =ftp \"http \"ftp",), ("=http =ftp \"http \"ftp",)],
+    "stream_wrapper": [("php:// expect:// phar:// zip:// rar:// compress. glob:// ogg:// file: data:",),
         ("ssh2.",), ("file: jar: classpath unix:",)],
     "template_expr": [("{ <% @( <# ?new() #set .__ #_memberaccess t(java.",), ("@{",), ("@{", "["), ("{{", "}}"), ("${", "}"), ("<%=", "%>")],
-    "code_injection": [("__ ${ $_ system exec passthru assert phpinfo popen sockopen proc_open eval create_function call_user_func base64_decode gz rot13 _contents"
-                        " readfile show_source highlight_file curl_ unserialize move_uploaded_file ini_set putenv var_dump print_r die require chr ]( )("
-                        " allow_url_ auto_ disable_functions open_basedir cgi.force constructor function @grab @asttest <% <!-- <esi: |",),
-                       ("( ' \" process. ` $_ %x{ %x| <% <cf groovy system.diagnostics", "subprocess open globals print echo die exit var_dump include require kernel. os.execute"
-                        " loadstring %x process while for groovy <% response <cf hyperlink import webservice")],
-    "template_object": [("{ <% <# [# #include #parse #evaluate #context[ $ @ t(org t(java t(com t(sun <g: xmlns:",), ("{ [ <% #foreach <jsp: @php",)],
+    "code_injection": [("__import__ .__class__ __class__.__ {~?${ ${@ $_get $_post $_request $_cookie $_server array_ usort uasort uksort"
+                        " register_ iterator_apply ob_start forward_static_call .~?chr ]( )( allow_url_ auto_prepend_ auto_append_"
+                        " disable_functions open_basedir cgi.force constructor~?( '~?return \"~?return .execute @grab @asttest <% <!--"
+                        " <esi: '~?! system~?( exec~?( passthru~?( popen~?( sockopen~?( proc_open~?( eval~?( assert~?( create_function~?("
+                        " call_user_func~?( call_user_func_array~?( base64_decode~?( gzinflate~?( gzuncompress~?( str_rot13~?("
+                        " _contents~?( readfile~?( show_source~?( highlight_file~?( curl_init~?( curl_exec~?( unserialize~?("
+                        " move_uploaded_file~?( ini_set~?( putenv~?( phpinfo~?( var_dump~?( print_r~?( die~?( require~?(",),
+                       ("( ' \" process. ` $_ %x{ %x| <% <cf groovy system.diagnostics",
+                        "subprocess open~?( globals md5 sha1 phpinfo getenv file_get_contents system~?( shell_exec passthru php_uname"
+                        " phpversion getcwd get_current_user scandir ini_get chr~?( call_user_func ` $_ include~?( include~?' include~?\""
+                        " include_once require~?( require~?' require~?\" require_once kernel. io.popen os.execute loadstring %x"
+                        " process.env process.exit process.cwd process.kill process.pid process.version while~?( for~?( fs' fs\" os' os\""
+                        " net' net\" vm' vm\" dns' dns\" http' http\" groovy <%@ response.write <cf system.diagnostics =hyperlink =import"
+                        " =webservice")],
+    "template_object": [("{ <% <# [# #include #parse #evaluate #context[ $ @ t(org t(java t(com t(sun <g: xmlns:",), ("{ [= [% [# <% #foreach <jsp: @php",)],
     "jndi_lookup": [("${ jndi:",)],
     "external_entity": [("<!entity <xi:include <!doctype",), ("xmlns:",)],
     "internal_subset": [("[", "<!doctype")],
     "cloud_metadata": [("169.254.169.254 metadata.google.internal 100.100.100.200 2852039166 0xa9 0251. [fd00: [::ffff: 192.0.0.192",)],
-    "obfuscated_address": [("://",),
+    "obfuscated_address": [("://", "://0 @0 ://127. @127. 2130706433 ://[::ffff: @[::ffff: ip.io"),
         ("://",)],
     "internal_scheme": [("gopher:// dict:// tftp:// netdoc://",)],
     "internal_name": [("://host.docker ://kubernetes.",),
         ("docker.internal kubernetes.default localdomain lvh.me localtest.me vcap.me",)],
-    "internal_address": [("://",)],
+    "internal_address": [("://", "localhost 127.0.0.1 0.0.0.0 [:: ://10. @10. 192.168. 172.")],
     "header_injection": [("LF CR",), ("LF CR \\r\\n",)],
     "protocol_injection": [("LF CR",),
         ("LF CR",)],
@@ -1588,13 +1614,20 @@ _NEEDS: Dict[str, List[Tuple[str, ...]]] = {
                      " badattributevalueexpexception instantiatefactory prototypeclonefactory prototypeserializationfactory closure",)],
     "java_class": [("java.lang. processbuilder classloader",),
         ("java. javax. ognl. com.opensymphony. org.apache.struts2.",)],
+    # Pieces that every one of the encoded names contains.
+    "java_encoded": [("w50aw udgl bnrp w1wb zzm9y zvcm1 nnmb3 ltcg zhy3r z2luz ywn0b ywdlc yw5hz yb3rv yb2nl y2vzc vpbgr pkymn",)],
     "node_function": [("_$$nd_func$$_",)],
     "prototype_pollution": [("__proto__", "="), ("= :", "__proto__ constructor")],
 }
-_SPELLED = {"LF": "\n", "CR": "\r"}
-# Characters by which many signatures can be ruled out at once. There are few of them
-# because the candidates are remembered per combination.
-_MARKS = frozenset("\n\"$'(-./:<=_`{")
+_SPELLED = {"LF": "\n", "CR": "\r", "SLICE": ":~", ">HOME": ">~/", "> HOME": "> ~/"}
+
+
+def _spelled(entry: str) -> Iterator[str]:
+    for t in entry.split():
+        for u in (t.replace("~?", ""), t.replace("~?", "~")) if "~?" in t else (t,):
+            u = u.replace("~", " ")
+            yield _SPELLED.get(u, u)
+
 
 _Condition = Tuple[str, ...]
 
@@ -1615,45 +1648,62 @@ def _with_needs() -> List[_Signature]:
         for technique, rx, sev, desc in sigs:
             n = nth[technique] = nth.get(technique, -1) + 1
             entries = _NEEDS.get(technique, [])
-            needs = tuple(tuple(_SPELLED.get(t, t.replace("~", " ")) for t in texts.split())
-                          for texts in (entries[n] if n < len(entries) else ()))
+            needs = tuple(tuple(_spelled(texts)) for texts in (entries[n] if n < len(entries) else ()))
+            if isinstance(rx, _Containing):     # says itself what it needs
+                needs, rx = needs or (tuple(rx.any_of),), rx.pattern
             out.append(_Signature(category, technique, rx, sev, desc, needs))
     return out
 
 
 _SIGNATURES = _with_needs()
-# The same conditions, each text with the marks that it contains.
-_MARKED = [(sig, [[(t, _MARKS.intersection(t)) for t in texts] for texts in sig.needs]) for sig in _SIGNATURES]
+
+# Looking for each of these texts takes longer than most signatures do. So a text is looked for only if
+# its rarest pair of characters is there. These are the most common pairs in ordinary text, addresses, log
+# lines and user agents, the commonest first; a bad choice costs time, nothing else.
+_COMMON_PAIRS = ("ine reanert lethatcoon torntn deenesheteits argestomhtrotito fsendttngrimelld loetcttpliowprlamaouapraaledr isne"
+                 "veiofodohaeleciltacaadod neaplunurassichuss/ac//o ceics::/trpspeamubid.cnsrswibeho20tufipo1. lpaaykess/pemtsbuos"
+                 "ncnaolebptdigirtbi00g ulof (mput eieblotwehidsldl eemimodasu10not_nuef gwnopsaoowoumnlepuenioaocivabsh/dclavfacr"
+                 "iavapiifag05ckrgki/1ewsclsrrvif hu/atyt.evpuirt/upigbo.1grs.so.0rybadu) tmog0.ipmb.gikexe.mlciwab.uicuobrlrme/qu"
+                 "ok30/sru -/ribh fuuct-rc21msm /c19au- brpp02eii.immml,rkltaieygsypizrv/iua/unkixgue_/elu/hks06tcbs25cseqo-ffjep/")
+_RANK = {_COMMON_PAIRS[i:i + 2]: i for i in range(0, len(_COMMON_PAIRS), 2)}
 
 
-@lru_cache(maxsize=1024)
-def _candidates(marks: FrozenSet[str], only: str) -> Tuple[Tuple[_Signature, Tuple[_Condition, ...]], ...]:
-    """The signatures that can still match a text in which, of all _MARKS, exactly
-    *marks* occur, each with the conditions that remain to be checked."""
-    out = []
-    for sig, needs in _MARKED:
-        if only and sig.category != only:
-            continue
-        rest = []
-        for texts in needs:
-            possible = tuple([t for t, inside in texts if inside <= marks])
-            if not possible:
-                break
-            if marks.isdisjoint(possible):      # else one of them is a mark, and present
-                rest.append(possible)
-        else:
-            out.append((sig, tuple(rest)))
-    return tuple(out)
+def _rarest_pair(text: str) -> str:
+    return max((text[i:i + 2] for i in range(max(1, len(text) - 1))), key=lambda pair: _RANK.get(pair, len(_COMMON_PAIRS)))
 
 
-def _holds(needs: Tuple[_Condition, ...], text: str) -> bool:
-    for texts in needs:
+# Every condition is one bit of a number, and a text has the bits of all conditions that it fulfils.
+_BITS: Dict[_Condition, int] = {}
+for _sig in _SIGNATURES:
+    for _texts in _sig.needs:
+        _BITS.setdefault(_texts, 1 << len(_BITS))
+
+
+def _by_pair() -> Dict[str, Tuple[Tuple[str, int], ...]]:
+    bits: Dict[str, int] = {}
+    for texts, bit in _BITS.items():
         for t in texts:
+            bits[t] = bits.get(t, 0) | bit
+    out: Dict[str, Tuple[Tuple[str, int], ...]] = {}
+    for t, all_bits in bits.items():
+        out[_rarest_pair(t)] = (*out.get(_rarest_pair(t), ()), (t, all_bits))
+    return out
+
+
+_TEXTS = _by_pair()
+_PAIRS = frozenset(_TEXTS)
+_CHECKED = [(category, sum(_BITS[texts] for texts in set(sig.needs)), sig) for sig in _SIGNATURES for category in ("", sig.category)]
+_CANDIDATES = {category: [(bits, sig) for c, bits, sig in _CHECKED if c == category] for category in {c for c, _, _ in _CHECKED}}
+
+
+def _possible(text: str, only: str = "") -> List[_Signature]:
+    """The signatures that can match a text, of all or of one category."""
+    here = 0
+    for pair in chain(_PAIRS.intersection(text), _PAIRS.intersection(map(add, text, text[1:]))):
+        for t, bits in _TEXTS[pair]:
             if t in text:
-                break
-        else:
-            return False
-    return True
+                here |= bits
+    return [sig for bits, sig in _CANDIDATES[only] if bits & here == bits]
 
 
 def scan_payload(value: str, where: str = "", ml: bool = False) -> List[Finding]:
@@ -1716,10 +1766,7 @@ def _scan_classes(raw: str, where: str, only: str = "") -> List[Finding]:
     # Everything a signature may look at; joining the forms can only add candidates.
     everything = spaced if folded == spaced else " ".join((folded, *forms))
     seen = set()
-    for sig, needs in _candidates(_MARKS.intersection(everything), only):
-        if needs and not _holds(needs, everything):
-            continue
-        category, technique, rx, sev, desc, _ = sig
+    for category, technique, rx, sev, desc, _ in _possible(everything, only):
         if (category, technique) in seen:
             continue
         # Line-break signatures need the text before whitespace is collapsed.
