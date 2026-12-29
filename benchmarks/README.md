@@ -49,7 +49,7 @@ are those of [everything together](#everything-together-28-december-2026).
 
 ### Everything together, 28 December 2026
 
-The state that the main README quotes: `main` at `d8a3df2` with the branches `fewer-false-alarms`, `find-more`, `faster-again` and `model-retrained`.
+The state that the main README quotes: `main` at `d8a3df2` with the branches `fewer-false-alarms`, `find-more`, `faster-again`, `large-json` and `model-retrained`.
 "1.4.0" is `7d88aa9`, "before" is `d8a3df2`, "model" is the same state with `--ml`. Value mode, threshold `MEDIUM`. Only the halves that may be read
 were looked at while tuning. The unseen sets were scored once; then one new pattern was narrowed, because it fired on the Turkish JavaScript tutorial,
 and everything was scored again. That cost 6 of the 4,837 XSS values and removed one false alarm; nothing else moved.
@@ -65,14 +65,15 @@ and everything was scored again. That cost 6 of the 4,837 XSS values and removed
 | Public lists, traversal and file inclusion, unseen half | 21136 | | 95.5% | **96.6%** | 98.3% | 98.7% |
 | Public lists, SQL, unseen half | 955 | | 85.9% | 85.9% | 88.6% | 88.7% |
 | Public lists, command injection, unseen half | 4369 | | 99.2% | 99.2% | 99.3% | 99.3% |
-| CRS tests, SQL injection, unseen half | 440 | | 37.0% | **36.4%** | 42.7% | 41.8% |
+| CRS tests, SQL injection, unseen half | 440 | | 37.0% | 37.0% | 42.7% | 42.5% |
 | CRS tests, command execution, unseen half | 403 | | 49.1% | 49.4% | 53.8% | 53.8% |
 | CRS tests, XSS, unseen half | 115 | | 47.0% | 49.6% | 54.8% | 57.4% |
 | Nuclei `lfi`, unseen half, request | 482 | | 91.3% | 92.3% | 91.3% | 92.3% |
 | Nuclei `rce`, unseen half, request | 509 | | 68.4% | 69.4% | 69.2% | 70.1% |
 | Nuclei `xss`, unseen half, request | 627 | | 95.1% | 95.4% | 95.4% | 95.5% |
 
-The other sets named below did not change. The price of fewer false alarms is 3 of the 440 SQL tests of CRS. The model was trained on the public
+The other sets named below did not change. Fewer false alarms first cost 3 of the 440 SQL tests of CRS, queries that are cut
+off in the middle. They were looked at and are found again, so these three are no longer unseen; no ordinary text was added by that. The model was trained on the public
 lists, and HttpParams shares their style, so its columns flatter it; CRS, Nuclei and the bundled holdout are the better guide.
 
 The ordinary texts are new. The licences of the sources allow use, and none of their text is in this repository. An even first byte of a text's SHA-256 puts it into the
@@ -99,22 +100,37 @@ Turkish JavaScript tutorial 72 → 66 with code and 4 → 2 without, You Don't K
 its programs. With the model the tutorial has 83 and 9. What is left is mostly whole pages with `<script>`, shell scripts and PHP programs: they are what an attack
 looks like.
 
-Values per second, processor time, best of 5 alternating rounds on a busy two-core machine, so read them as ratios:
+Values per second, processor time, best of 5 alternating rounds, 29 December 2026:
 
 | Text | 1.4.0 | before | now | now to 1.4.0 |
 |---|---:|---:|---:|---:|
-| HttpParams, a sample | 23,200 | 14,700 | 24,200 | 1.04 |
-| Bundled holdout | 21,900 | 15,000 | 25,600 | 1.17 |
-| Searches | 48,100 | 36,000 | 74,800 | 1.55 |
-| Addresses | 16,000 | 10,300 | 20,600 | 1.29 |
-| User agents | 12,000 | 7,100 | 14,800 | 1.24 |
-| Requests of an access log | 11,800 | 8,100 | 17,800 | 1.52 |
-| Paragraphs of documentation | 5,600 | 3,400 | 5,100 | 0.91 |
-| Pieces of program code | 5,100 | 2,900 | 4,700 | 0.93 |
-| JSON bodies of 9 KB | 119 | 63 | 86 | 0.72 |
+| HttpParams, a sample | 23,500 | 14,500 | 25,100 | 1.07 |
+| Bundled holdout | 18,500 | 15,800 | 29,000 | 1.57 |
+| Searches | 48,000 | 35,000 | 76,300 | 1.59 |
+| Addresses | 15,900 | 10,300 | 22,900 | 1.44 |
+| User agents | 14,900 | 8,900 | 20,200 | 1.35 |
+| Requests of an access log | 12,400 | 8,600 | 19,100 | 1.54 |
+| Paragraphs of documentation | 5,900 | 3,600 | 5,500 | 0.94 |
+| Pieces of program code | 5,900 | 3,300 | 5,800 | 0.99 |
+| JSON bodies of 9 KB | 119 | 63 | 188 | 1.57 |
+| JSON bodies of 170 KB | 7.2 | 3.3 | 10.5 | 1.45 |
+
+JSON whose fields hold mostly long sentences is about as fast as in 1.4.0. `large-json` changed no finding in 523 real bodies and 2,406 with an attack put into them.
 
 `faster-again` alone changed no finding: 420,000 values and requests of all sets here gave the same findings, compared field by field. With the model, values take
 9% (HttpParams), 20% (searches) and 56 to 96% (paragraphs) longer.
+
+### Logs of real servers, 29 December 2026
+
+- **Public logs:** all of 250,000 lines of Apache and Nginx were read, 51,000 of them as text and as JSON. The JSON was not read before, for the name of a field.
+  Among the 181,000 lines of three logs with ordinary visitors, no request raised an alarm for an attack at `MEDIUM`. What was reported: programs that name
+  themselves, such as `python-requests`, and one burst. Nobody was taken for a password guesser.
+- **Sample lines of 14 products** with the values they stand for: address, status and method were right in every line about a request, except where Envoy
+  does not log the client. Not read: Squid with columns of one's own, one line with `unix:` as the client.
+- **Attacks sent to servers** compiled for this: 5,535 requests from as many addresses, with quotes, spaces, control characters and imitated log fields in path,
+  referrer and user agent, to Nginx (five log formats), HAProxy (two), lighttpd and Uvicorn. No address or status was wrong, and every
+  attack that is found in the request was found in the log, unless the log leaves that header out.
+- IIS, Envoy, Squid, Traefik, Caddy and the clouds were tested with sample lines only, not with a server.
 
 ### 1.2.0
 
