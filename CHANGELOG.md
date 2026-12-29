@@ -22,6 +22,10 @@
 - A `Dockerfile`: builds a small image that runs as an ordinary user, without network or write access. No image is published.
 - The repository is a GitHub action: it scans the checked-out project, writes SARIF and a job summary, and fails from a chosen severity.
 - `python -m sentineld` works.
+- `agents run` follows request data through Python code from file to file: from `views.py` through imports, helpers and methods to
+  the SQL statement, shell command, `eval` or unsafe loading in `db.py`. The message names the way, `views.py:4 -> db.py:9`.
+  The same goes for the functions of one file, and for a statement that is put together in several steps.
+  A finding that was there before keeps its place, severity and fingerprint and only gets the way added, so baselines stay valid.
 - Releases get a wheel, an sdist and `SHA256SUMS`.
 - `sentineld.middleware`: watches the requests of a Flask, Django, FastAPI or other WSGI or ASGI app from the inside, form
   fields and JSON included. It writes to the log or calls a function of yours, and never blocks or changes a request.
