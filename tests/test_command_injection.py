@@ -129,13 +129,12 @@ def test_found_in_a_field_of_a_request():
 
 def test_the_quick_check_changes_no_result():
     rng = random.Random(3)
-    matchers = [rx for _, rx, _, _ in engine._CMDI if isinstance(rx, engine._Containing)]
-    assert matchers
     pieces = [p for value, _ in ATTACKS for p in value.lower().split(" ")]
     values = [v.lower() for v, _ in ATTACKS] + [" ".join(rng.choices(pieces, k=rng.randint(1, 6))) for _ in range(3000)]
-    for rx in matchers:
-        for v in values:
-            assert bool(rx.search(v)) == bool(rx.pattern.search(v)), v
+    for v in values:
+        worth_it = engine._possible(v, "cmdi")
+        for sig in engine._SIGNATURES:
+            assert sig.category != "cmdi" or sig in worth_it or not sig.matcher.search(v), (sig.technique, v)
 
 
 @pytest.mark.parametrize("unit", [
