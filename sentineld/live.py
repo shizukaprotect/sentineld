@@ -107,14 +107,14 @@ def follow(path: str, from_start: bool = False, poll: float = 0.5,
     """Yield lines as they are added to *path*, like ``tail -F``: a file that was
     rotated or truncated is opened again from its beginning, after the rest of the old
     one. A log whose columns are named by a heading (IIS) yields that heading first."""
-    fh = open(path, "rb")
+    fh, fresh = open(path, "rb"), None
     try:
         if not from_start:
             _to_end(fh)
             heading = heading_before(fh)
             if heading:
                 yield heading
-        rest, fresh = b"", None
+        rest = b""
         while True:
             chunk = read_written(fh, 65536)
             if chunk:
