@@ -48,7 +48,7 @@ _COMBINED = re.compile(
     # The user name may hold spaces: clients choose it (HTTP Basic). Headers end at 8 KB.
     r'(?P<ip>\S+)\s+(?P<ident>\S+)\s.{0,8200}?\s\[(?P<time>[^\[\]]+)\]\s+(?=")'
     r'"(?P<request>(?:[^"\\]|\\.)*)"\s+'
-    r'(?P<status>\d{3})\s+(?P<size>\S+)'
+    r'(?P<status>\d{3}|-(?=\s+-))\s+(?P<size>\S+)'          # "- -": Traefik, for a visitor who left
     r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)"(?=\s|$))?'
 )
 # The same from a server that writes a visitor's quotes as they came. The status is still the
@@ -61,6 +61,7 @@ _WITHOUT_SPACES = re.compile(r"\S+ \S+ HTTP/[\d.]+$")
 _STATUS_AGAIN = re.compile(r' HTTP/[\d.]+"\s+\d{3}\s+(?:\d+|-)(?:\s|$)')
 _MORE_FIELDS = re.compile(r'(?:\s+(?:"(?:[^"\\]|\\.)*"(?=\s|$)|[^\s"]\S*))*\s*$')
 _UNESCAPED_HEADERS = re.compile(r'\s+"(.*?)"\s+"(.*)')
+_NAME_AND_COLON = re.compile(r"(?!unix:$)\S*[^:\s]:$")        # not an address such as 2001:db8::
 # Several addresses in front: X-Forwarded-For, logged in place of the client's address.
 _ADDRESS_LIST = re.compile(r"((?:[^\s,]+,\s*)+)([^\s,]+)\s")
 _IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}$", re.ASCII)
@@ -192,7 +193,17 @@ def _parse_wrapped(text: str, w3c: W3CReader) -> Optional[Dict[str, Any]]:
     return None
 
 
+# "example.org 203.0.113.9, 10.0.0.1 - -" and 'example.org:80 "203.0.113.9, 10.0.0.1" 10.0.0.2 - -'
+_SITE_AND_LIST = re.compile(r'[A-Za-z][\w.-]{0,253}(?::\d{1,5})? (?:(?=[\da-fA-F.:]{2,45}, ?[\da-fA-F.:]{2,45}[, ])|"([\da-fA-F.:, ]{2,400})" (?=[\da-fA-F.:]{2,45} - ))')
+
+
 def _parse_combined(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
+    site = _SITE_AND_LIST.match(text)
+    parts = _parse_common(text[site.end():] if site else text, reader)
+    return {**parts, "forwarded": site[1]} if parts and site and site[1] else parts
+
+
+def _parse_common(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
     m = _COMBINED.match(text)
     as_it_came = m is None
     m = m or _UNESCAPED.match(text)
@@ -205,7 +216,7 @@ def _parse_combined(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
             return None
         ip = bare_address(ip)
     parts: Dict[str, Any] = {
-        "ip": ip, "time": parse_time(m["time"]), "status": int(m["status"]),
+        "ip": ip, "time": parse_time(m["time"]), "status": int(m["status"].replace("-", "0")),
         "size": int(m["size"]) if m["size"].isdecimal() else 0,
     }
     if _is_unclear(text, m, as_it_came):
@@ -250,7 +261,7 @@ def _client(text: str, first: str, second: str, reader: W3CReader) -> Tuple[str,
     if first.endswith(","):
         m = _ADDRESS_LIST.match(text)
         return (m[2] if is_address(m[2]) else "-", m[1].rstrip(", ")) if m else ("-", "")
-    if _HAPROXY_TIME.match(second) or first.endswith(":") and first != "unix:":     # HAProxy, Uvicorn
+    if _HAPROXY_TIME.match(second) or _NAME_AND_COLON.match(first):     # HAProxy, Uvicorn
         return "", ""
     if is_address(first) and not (is_address(second) and (reader.host_first or bare_address(first) != first)):
         return first, ""

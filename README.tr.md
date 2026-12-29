@@ -188,13 +188,14 @@ uyarı görürsün, bekleyenler sonraki denemeye eklenir. sentineld zorla kapat�
 
 - **Common ve Combined:** Apache, Nginx, ingress-nginx, Traefik, Tomcat, Jetty, lighttpd, Varnish, Gunicorn ve çoğu sunucu.
   Satırın başında site adı (`vhost_combined`), sonunda başka alanlar olabilir.
-- **Diğer metin biçimleri:** HAProxy (`option httplog` ve `httpslog`), Envoy ve Istio, Squid, Uvicorn, Caddy.
+- **Diğer metin biçimleri:** HAProxy (`option httplog` ve `httpslog`), Envoy ve Istio, Squid, Uvicorn, Caddy,
+  Apache'nin `ssl_request_log` dosyası.
 - **JSON,** her satırda bir istek: Nginx (`escape=json`), Caddy, Traefik, Istio, Cloudflare Logpush, Akamai DataStream 2, Fastly,
   Google Cloud yük dengeleyicileri, Azure Application Gateway ve Front Door, AWS API Gateway. Kayıtlar tek bir uzun liste
   halindeyse önce ayır: `jq -c '.[]'`, Azure Event Hubs için `jq -c '.records[]'`.
 - **CloudFront** standart logları, JSON olarak da.
 - **IIS** (W3C): Sütunlar dosyadaki `#Fields:` satırından okunur. `c-ip`, `cs-uri-stem` ve `sc-status` gerekir, üçü de
-  varsayılan olarak açıktır. IIS her gün yeni adlı bir dosya açar; `--follow` ise verdiğin dosyada kalır.
+  varsayılan olarak açıktır. Bu satır yoksa (log toplayıcılar silebilir) sütunlar içeriklerinden tanınır. IIS her gün yeni adlı bir dosya açar; `--follow` ise verdiğin dosyada kalır.
 - **AWS Application ve Classic Load Balancer:** AWS bunları çok sayıda sıkıştırılmış dosyada saklar: `sentineld logs *.log.gz`.
 
 `logs` ve `block` birden çok log alır, döndürülmüş eski loglar da olur: `sentineld logs /var/log/nginx/access.log*`. Hepsi tek
@@ -208,7 +209,7 @@ Bazı loglarda daha az bilgi vardır:
 - **Envoy** istemcinin adresini değil, yalnızca `X-Forwarded-For` başlığını yazar; ziyaretçi oraya istediğini yazabilir. Vekil
   sunucularını aşağıda anlatıldığı gibi bildir, yoksa bütün ziyaretçiler `-` olarak görünür ve adres başına sayım yapılmaz.
   Istio adresi yazar.
-- **HAProxy** tarayıcı kimliğini ancak sen istersen yazar: `http-request capture req.hdr(User-Agent) len 200`.
+- **HAProxy** tarayıcı kimliğini ancak sen istersen yazar: `http-request capture req.fhdr(User-Agent) len 200`.
 - **Squid** `strip_query_terms off` ayarı yoksa sorgu kısmını siler; saldırıların çoğu ise oradadır.
 - **API Gateway:** `$context.path` değerini logla. `$context.resourcePath` yalnızca kalıptır, örneğin `/{proxy+}`.
 
