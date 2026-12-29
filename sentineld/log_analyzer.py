@@ -48,7 +48,7 @@ _COMBINED = re.compile(
     # The user name may hold spaces: clients choose it (HTTP Basic). Headers end at 8 KB.
     r'(?P<ip>\S+)\s+(?P<ident>\S+)\s.{0,8200}?\s\[(?P<time>[^\[\]]+)\]\s+(?=")'
     r'"(?P<request>(?:[^"\\]|\\.)*)"\s+'
-    r'(?P<status>\d{3})\s+(?P<size>\S+)'
+    r'(?P<status>\d{3}|-(?=\s+-))\s+(?P<size>\S+)'          # "- -": Traefik, for a visitor who left
     r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)"(?=\s|$))?'
 )
 # The same from a server that writes a visitor's quotes as they came. The status is still the
@@ -192,7 +192,15 @@ def _parse_wrapped(text: str, w3c: W3CReader) -> Optional[Dict[str, Any]]:
     return None
 
 
+# "example.org 203.0.113.9, 10.0.0.1 - -" and 'example.org:80 "203.0.113.9, 10.0.0.1" 10.0.0.2 - -'
+_SITE_AND_LIST = re.compile(r'[A-Za-z][\w.-]{0,253}(?::\d{1,5})? (?:(?=[\da-fA-F.:]{2,45}, ?[\da-fA-F.:]{2,45}[, ])|"([\da-fA-F.:, ]{2,400})" (?=[\da-fA-F.:]{2,45} - ))')
+
+
 def _parse_combined(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
+    site = _SITE_AND_LIST.match(text)
+    if site:
+        inner = _parse_combined(text[site.end():], reader)
+        return {**inner, "forwarded": site[1] or inner.get("forwarded", "")} if inner else None
     m = _COMBINED.match(text)
     as_it_came = m is None
     m = m or _UNESCAPED.match(text)
@@ -205,7 +213,7 @@ def _parse_combined(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
             return None
         ip = bare_address(ip)
     parts: Dict[str, Any] = {
-        "ip": ip, "time": parse_time(m["time"]), "status": int(m["status"]),
+        "ip": ip, "time": parse_time(m["time"]), "status": int(m["status"]) if m["status"] != "-" else 0,
         "size": int(m["size"]) if m["size"].isdecimal() else 0,
     }
     if _is_unclear(text, m, as_it_came):
@@ -250,7 +258,7 @@ def _client(text: str, first: str, second: str, reader: W3CReader) -> Tuple[str,
     if first.endswith(","):
         m = _ADDRESS_LIST.match(text)
         return (m[2] if is_address(m[2]) else "-", m[1].rstrip(", ")) if m else ("-", "")
-    if _HAPROXY_TIME.match(second) or first.endswith(":") and first != "unix:":     # HAProxy, Uvicorn
+    if _HAPROXY_TIME.match(second) or first.endswith(":") and first != "unix:" and not is_address(first):   # HAProxy, Uvicorn
         return "", ""
     if is_address(first) and not (is_address(second) and (reader.host_first or bare_address(first) != first)):
         return first, ""

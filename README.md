@@ -189,13 +189,14 @@ These formats are recognised by themselves:
 
 - **Common and Combined:** Apache, Nginx, ingress-nginx, Traefik, Tomcat, Jetty, lighttpd, Varnish, Gunicorn and most others.
   The name of the site may stand in front (`vhost_combined`), and further fields behind.
-- **Other text formats:** HAProxy (`option httplog` and `httpslog`), Envoy and Istio, Squid, Uvicorn, Caddy.
+- **Other text formats:** HAProxy (`option httplog` and `httpslog`), Envoy and Istio, Squid, Uvicorn, Caddy,
+  Apache's `ssl_request_log`.
 - **JSON,** one request per line: Nginx (`escape=json`), Caddy, Traefik, Istio, Cloudflare Logpush, Akamai DataStream 2, Fastly,
   Google Cloud load balancers, Azure Application Gateway and Front Door, AWS API Gateway. If yours come as one long
   list, split it first: `jq -c '.[]'`, or `jq -c '.records[]'` for Azure Event Hubs.
 - **CloudFront** standard logs, also as JSON.
 - **IIS** (W3C), with the columns named in its `#Fields:` line. It needs `c-ip`, `cs-uri-stem` and `sc-status`, which are
-  on by default. IIS starts a file with a new name every day, and `--follow` stays with the one you gave it.
+  on by default. Without that line, as a collector may leave it, the columns are told by their contents. IIS starts a file with a new name every day, and `--follow` stays with the one you gave it.
 - **AWS Application and Classic Load Balancer.** AWS stores these as many compressed files: `sentineld logs *.log.gz`.
 
 `logs` and `block` also take several logs, rotated ones included: `sentineld logs /var/log/nginx/access.log*`. They are read
@@ -208,7 +209,7 @@ Some logs hold less than others:
 
 - **Envoy** does not log the client's address, only `X-Forwarded-For`, and visitors can write anything into that. Name your
   proxies as described below, or all visitors appear as `-`, and nothing is counted per address. Istio logs the address.
-- **HAProxy** logs the user agent only if you capture it: `http-request capture req.hdr(User-Agent) len 200`.
+- **HAProxy** logs the user agent only if you capture it: `http-request capture req.fhdr(User-Agent) len 200`.
 - **Squid** cuts off the query, where most attacks are, unless you set `strip_query_terms off`.
 - **API Gateway:** log `$context.path`. `$context.resourcePath` is only the pattern, such as `/{proxy+}`.
 
