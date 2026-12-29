@@ -6,7 +6,9 @@
 - `logs --follow` no longer loses the lines that a server writes to the old file while a log is being rotated.
 - Stopping `logs --follow` right after it started no longer ends in an error on an IIS log.
 - Scanning is 1.4 to 2.3 times as fast as before with the same findings, and faster than 1.4.0 on addresses, user agents,
-  log lines and form values, although many signatures were added. Long text is about as fast as in 1.4.0, large JSON bodies are slower.
+  log lines and form values, although many signatures were added. Long text is about as fast as in 1.4.0.
+- Large JSON bodies are scanned in pieces, up to twice as fast as in 1.4.0, with the same findings. When a name is given twice
+  in an object, both values are scanned on their own.
 - Watching a log needs far less memory when one address asks for many long paths or sends many requests at once.
 - More log formats are recognised by themselves: HAProxy, Envoy and Istio, Squid, Uvicorn, Caddy's text output, CloudFront, and
   the JSON of Google Cloud and Azure load balancers, Azure Front Door, API Gateway, Akamai and Fastly; also behind what
