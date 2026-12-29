@@ -186,8 +186,13 @@ uyarı görürsün, bekleyenler sonraki denemeye eklenir. sentineld zorla kapat�
 
 Şu biçimler kendiliğinden tanınır:
 
-- **Common ve Combined:** Apache, Nginx ve çoğu sunucu.
-- **JSON:** Nginx (`escape=json`), Caddy, Traefik ve Cloudflare Logpush.
+- **Common ve Combined:** Apache, Nginx, ingress-nginx, Traefik, Tomcat, Jetty, lighttpd, Varnish, Gunicorn ve çoğu sunucu.
+  Satırın başında site adı (`vhost_combined`), sonunda başka alanlar olabilir.
+- **Diğer metin biçimleri:** HAProxy (`option httplog` ve `httpslog`), Envoy ve Istio, Squid, Uvicorn, Caddy.
+- **JSON,** her satırda bir istek: Nginx (`escape=json`), Caddy, Traefik, Istio, Cloudflare Logpush, Akamai DataStream 2, Fastly,
+  Google Cloud yük dengeleyicileri, Azure Application Gateway ve Front Door, AWS API Gateway. Kayıtlar tek bir uzun liste
+  halindeyse önce ayır: `jq -c '.[]'`, Azure Event Hubs için `jq -c '.records[]'`.
+- **CloudFront** standart logları, JSON olarak da.
 - **IIS** (W3C): Sütunlar dosyadaki `#Fields:` satırından okunur. `c-ip`, `cs-uri-stem` ve `sc-status` gerekir, üçü de
   varsayılan olarak açıktır. IIS her gün yeni adlı bir dosya açar; `--follow` ise verdiğin dosyada kalır.
 - **AWS Application ve Classic Load Balancer:** AWS bunları çok sayıda sıkıştırılmış dosyada saklar: `sentineld logs *.log.gz`.
@@ -195,6 +200,17 @@ uyarı görürsün, bekleyenler sonraki denemeye eklenir. sentineld zorla kapat�
 `logs` ve `block` birden çok log alır, döndürülmüş eski loglar da olur: `sentineld logs /var/log/nginx/access.log*`. Hepsi tek
 bir log gibi, zaman sırasıyla okunur; gzip, bzip2 ve xz dosyaları okunurken açılır. Bozuk olan ya da açılınca bir logdan
 beklenmeyecek kadar büyüyen dosyanın yalnızca bir kısmı okunur: bu bildirilir ve çıkış kodu `2` olur.
+
+Satırın başına syslog, journald, Docker veya Kubernetes'in eklediği bilgiler sorun olmaz.
+
+Bazı loglarda daha az bilgi vardır:
+
+- **Envoy** istemcinin adresini değil, yalnızca `X-Forwarded-For` başlığını yazar; ziyaretçi oraya istediğini yazabilir. Vekil
+  sunucularını aşağıda anlatıldığı gibi bildir, yoksa bütün ziyaretçiler `-` olarak görünür ve adres başına sayım yapılmaz.
+  Istio adresi yazar.
+- **HAProxy** tarayıcı kimliğini ancak sen istersen yazar: `http-request capture req.hdr(User-Agent) len 200`.
+- **Squid** `strip_query_terms off` ayarı yoksa sorgu kısmını siler; saldırıların çoğu ise oradadır.
+- **API Gateway:** `$context.path` değerini logla. `$context.resourcePath` yalnızca kalıptır, örneğin `/{proxy+}`.
 
 Vekil sunucu veya CDN arkasındaysan adreslerini `--trusted-proxy 10.0.0.0/8` ile bildir (birden çok kez yazılabilir).
 Logda varsa istemci adresi `X-Forwarded-For` içinden alınır: sana ait olmayan son adres. Daha soldakileri istemci
@@ -420,6 +436,9 @@ sayılarda gerçek sunucu trafiği yoktur. Yöntem, diğer veriler ve kaçanlar:
 - **Loglar:** AWS yük dengeleyicileri yönlendiren adresi (Referer) kaydetmez. Reddedilen giriş 401 veya 403 durum kodundan (WordPress'te
   ayrıca) anlaşılır; yanlış parolaya 200 dönen sitede görünmez. 6 saatte 20'den az deneme fark edilmez.
 - **Yanıtlar:** yalnızca yaygın diller ve veritabanları tanınır, kod örneği içindeki sızıntı `LOW` sayılır.
+- **Log biçimleri:** Envoy ve Traefik gibi bazı sunucular tırnakları ve boşlukları ziyaretçinin gönderdiği gibi yazar. Bir satır bu
+  yüzden iki türlü okunabiliyorsa içinde saldırı aranır, ama durum kodu dikkate alınmaz. Azure Front Door'da istemci olarak
+  bağlantıyı kuran adres (`socketIp`) alınır.
 - **Bilinen açıklar** için kesin sürüm ve `--advisories` ile vereceğin OSV dosyaları gerekir.
 - **Atlananlar:** 1 MB'tan büyük dosyalar ve `node_modules`, `vendor`, `build`, `dist` gibi klasörler.
 - **Takılan tarama sonlandırılır:** tek dosyada 30 sn işlemci süresinden sonra (POSIX). Çıkış kodu o zaman 0, 1 veya 2 olmaz.

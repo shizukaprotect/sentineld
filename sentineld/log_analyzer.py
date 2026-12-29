@@ -1,7 +1,7 @@
 """
 Access-log analyzer — find automated reconnaissance and attack traffic in
-web-server logs (Common and Combined format, JSON as written by Nginx, Caddy, Traefik
-and Cloudflare, IIS, and AWS load balancers).
+web-server logs. The formats of the usual servers, proxies, load balancers and CDNs are
+recognised by themselves; see "Log formats" in the README.
 
 It flags five things, and whatever rules of your own you add:
 
@@ -27,29 +27,47 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from .correlation import Correlation, CorrelationWatch
 from .exceptions import IgnoreList
 from .log_formats import (
-    Network, W3CReader, client_address, is_heading, parse_balancer, parse_json, parse_networks, parse_time,
-    split_balancer_request, split_request,
+    Network, W3CReader, bare_address, client_address, is_address, is_heading, parse_balancer, parse_json,
+    parse_networks, parse_time, split_balancer_request, split_request,
 )
 from .logins import LoginWatch
 from .period import Period
 from .scoring import DEFAULT_SENSITIVITY, check_settings, score_findings
 from .sigma import Rule
 from .signatures import Finding, Severity, scan_payload, scan_target
+from .text_formats import parse_text, unescape_haproxy, unwrap
 
 # Combined Log Format:
 # 127.0.0.1 - - [10/Oct/2026:13:55:36 +0300] "GET /x?y=1 HTTP/1.1" 200 1234 "ref" "ua"
 _COMBINED = re.compile(
-    # The user name may hold spaces: clients choose it (HTTP Basic).
-    r'(?P<ip>\S+)\s+\S+\s+\S.{0,300}?\s\[(?P<time>[^\[\]]+)\]\s+(?=")'
+    # The user name may hold spaces: clients choose it (HTTP Basic). Headers end at 8 KB.
+    r'(?P<ip>\S+)\s+(?P<ident>\S+)\s.{0,8200}?\s\[(?P<time>[^\[\]]+)\]\s+(?=")'
     r'"(?P<request>(?:[^"\\]|\\.)*)"\s+'
     r'(?P<status>\d{3})\s+(?P<size>\S+)'
-    r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)")?'
+    r'(?:\s+"(?P<referer>(?:[^"\\]|\\.)*)"\s+"(?P<ua>(?:[^"\\]|\\.)*)"(?=\s|$))?'
 )
+# The same from a server that writes a visitor's quotes as they came. The status is still the
+# server's if there are no spaces in the address, since it could not contain a status then.
+_UNESCAPED = re.compile(
+    r'(?P<ip>\S+)\s+(?P<ident>\S+)\s.{0,300}?\s\[(?P<time>[^\[\]]{1,60})\]\s+"'
+    r'(?P<request>.*?)"\s+(?P<status>\d{3})\s+(?P<size>\d+|-)(?=\s|$)')
+_WITHOUT_SPACES = re.compile(r"\S+ \S+ HTTP/[\d.]+$")
+# If the server lets spaces pass too, a line may have two of these.
+_STATUS_AGAIN = re.compile(r' HTTP/[\d.]+"\s+\d{3}\s+(?:\d+|-)(?:\s|$)')
+_MORE_FIELDS = re.compile(r'(?:\s+(?:"(?:[^"\\]|\\.)*"(?=\s|$)|[^\s"]\S*))*\s*$')
+_UNESCAPED_HEADERS = re.compile(r'\s+"(.*?)"\s+"(.*)')
+# Several addresses in front: X-Forwarded-For, logged in place of the client's address.
+_ADDRESS_LIST = re.compile(r"((?:[^\s,]+,\s*)+)([^\s,]+)\s")
+_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}$", re.ASCII)
+_HOST = re.compile(r"[\w.*-]+(?::\d+)?$|unix:$")
+_HAPROXY_TIME = re.compile(r"\[\d\d/\w{3}/[\d:]+\.\d+\]$")
+# "option httplog clf" of HAProxy has no headers, and goes on with the client's port.
+_HAPROXY_CLF = re.compile(r'\s\d{1,5}\s\d{1,3}\s"?[^\s"]+"?\s"?[^\s"]+"?\s')
 # Apache/Nginx escape quotes, backslashes and control bytes inside quoted fields.
 _LOG_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|(["\\]))')
 
@@ -112,17 +130,18 @@ def _unescape(value: str) -> str:
 
 
 def parse_line(line: str, trusted_proxies: Sequence[Network] = (), w3c: Optional[W3CReader] = None) -> Optional[LogEvent]:
-    """Parse one Combined, Common, JSON, IIS or AWS load balancer line into a
-    :class:`LogEvent`, or None.
+    """Parse one line of an access log, in any format that is recognised by itself, into
+    a :class:`LogEvent`, or None.
 
-    IIS names its columns in a ``#Fields:`` line. Pass the same *w3c* for every line of a
-    log to have that respected; without it, only the default columns are read.
+    IIS and CloudFront name their columns in a ``#Fields:`` line. Pass the same *w3c* for every
+    line of a log to have that respected; without it, only the default columns are read.
 
     A malformed request line (e.g. a TLS handshake sent to an HTTP port) still
     yields an event, with an empty ``method`` and the raw text as ``path``.
 
     If the line was logged for one of *trusted_proxies* and holds an
-    X-Forwarded-For header, ``ip`` is the address that reached the proxy.
+    X-Forwarded-For header, ``ip`` is the address that reached the proxy. ``ip`` is "-"
+    if the log does not say who the client was, as with Envoy unless its proxies are named.
     """
     text = line.strip().strip("\0")
     w3c = w3c or W3CReader()
@@ -134,27 +153,113 @@ def parse_line(line: str, trusted_proxies: Sequence[Network] = (), w3c: Optional
     elif w3c.reads(text):
         parts = w3c.parse(text)
     else:
-        parts = _parse_balancer(text) or _parse_combined(text, bool(trusted_proxies))
+        parts = _parse_balancer(text) or _parse_combined(text, w3c) or parse_text(text)
+    if parts is None:
+        parts = _parse_wrapped(text, w3c)
     if parts is None:
         return None
     forwarded = parts.pop("forwarded", "")
     event = LogEvent(raw=line.rstrip("\n"), **parts)
     if trusted_proxies and forwarded:
-        event.ip = client_address(event.ip, forwarded, trusted_proxies)
+        event.ip = _behind_proxies(event.ip, forwarded, trusted_proxies)
     return event
 
 
-def _parse_combined(text: str, behind_proxy: bool) -> Optional[Dict[str, Any]]:
+def _behind_proxies(peer: str, forwarded: str, trusted: Sequence[Network]) -> str:
+    if peer == "-":                             # not logged, but the last hop is who connected
+        forwarded, _, hop = forwarded.rpartition(",")
+        peer = bare_address(hop) if is_address(hop) else "-"
+    return client_address(peer, forwarded, trusted)
+
+
+def _parse_wrapped(text: str, w3c: W3CReader) -> Optional[Dict[str, Any]]:
+    """A line of an access log behind what syslog, journald, Docker or Kubernetes put in front."""
+    time = None
+    for _ in range(3):
+        inner = unwrap(text)
+        if inner is None:
+            return None
+        text, time = inner[0], inner[1] or time
+        if w3c.reads(text):
+            parts = w3c.parse(text)
+        elif text.startswith("{"):
+            parts = parse_json(text)
+        else:
+            parts = _parse_balancer(text) or _parse_combined(text, w3c) or parse_text(text)
+        if parts is not None:
+            parts["time"] = parts["time"] or time
+            return parts
+    return None
+
+
+def _parse_combined(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
     m = _COMBINED.match(text)
-    if not m:
+    as_it_came = m is None
+    m = m or _UNESCAPED.match(text)
+    if m is None:
         return None
-    method, path = split_request(_unescape(m["request"]))
-    tail = _FORWARDED.match(text, m.end()) if behind_proxy and m["ua"] is not None else None
-    return {
-        "ip": m["ip"], "time": parse_time(m["time"]), "method": method, "path": path, "status": int(m["status"]),
-        "size": int(m["size"]) if m["size"].isdecimal() else 0, "referer": _unescape(m["referer"] or ""),
-        "ua": None if m["ua"] is None else _unescape(m["ua"]), "forwarded": tail[1] if tail else "",
+    ip, listed = m["ip"], ""
+    if m["ident"] != "-" or not _IPV4.match(ip):
+        ip, listed = _client(text, ip, m["ident"], reader)
+        if not ip:
+            return None
+        ip = bare_address(ip)
+    parts: Dict[str, Any] = {
+        "ip": ip, "time": parse_time(m["time"]), "status": int(m["status"]),
+        "size": int(m["size"]) if m["size"].isdecimal() else 0,
     }
+    if _is_unclear(text, m, as_it_came):
+        # The status may be the visitor's. Look at all of the line, and believe none.
+        parts["method"], parts["path"] = split_request(text[m.start("request"):])
+        return {**parts, "status": 0, "size": 0, "ua": None}
+    parts["method"], parts["path"] = split_request(_unescape(m["request"]))
+    referer, ua, forwarded = _headers_of(text, m, as_it_came)
+    if ua == referer == "" and _HAPROXY_CLF.match(text, m.end()):
+        parts["path"], ua = unescape_haproxy(parts["path"]), None
+    parts["referer"], parts["ua"] = _unescape(referer), None if ua is None else _unescape(ua)
+    parts["forwarded"] = listed or forwarded
+    return parts
+
+
+def _is_unclear(text: str, m: "re.Match[str]", as_it_came: bool) -> bool:
+    if as_it_came and not _WITHOUT_SPACES.match(m["request"]):
+        return True
+    end = m.end("status")
+    return text.find(" HTTP/", end) >= 0 and _STATUS_AGAIN.search(text, end) is not None
+
+
+def _headers_of(text: str, m: "re.Match[str]", as_it_came: bool) -> Tuple[str, Optional[str], str]:
+    """(referrer, user agent, X-Forwarded-For)"""
+    if not as_it_came and m["ua"] is not None:
+        tail = _FORWARDED.match(text, m.end())
+        return m["referer"], m["ua"], tail[1] if tail else ""
+    size = m.end("size")
+    loose = None if _MORE_FIELDS.match(text, size) else _UNESCAPED_HEADERS.match(text, size)
+    return (loose[1], loose[2].rstrip('"'), "") if loose else ("", None, "")
+
+
+def _client(text: str, first: str, second: str, reader: W3CReader) -> Tuple[str, str]:
+    """
+    (client, X-Forwarded-For) of a line that does not start with "address -", or ("", "") if
+    it is in no such format.
+
+    Some logs start with the name of the site, or with a header, and the client comes second.
+    A visitor can write an address into either. So of two addresses the first is the client,
+    unless an earlier line of this log had something else there.
+    """
+    if first.endswith(","):
+        m = _ADDRESS_LIST.match(text)
+        return (m[2] if is_address(m[2]) else "-", m[1].rstrip(", ")) if m else ("-", "")
+    if _HAPROXY_TIME.match(second) or first.endswith(":") and first != "unix:":     # HAProxy, Uvicorn
+        return "", ""
+    if is_address(first) and not (is_address(second) and (reader.host_first or bare_address(first) != first)):
+        return first, ""
+    if unwrap(text) is not None:
+        return "", ""
+    if is_address(second):
+        reader.host_first = True
+        return second, ""
+    return (first, "") if second == "-" and _HOST.match(first) else ("", "")
 
 
 def _parse_balancer(text: str) -> Optional[Dict[str, Any]]:
@@ -345,7 +450,7 @@ class LogAnalyzer:
 
     def _check_burst(self, ev: LogEvent, st: _IpState) -> List[Finding]:
         """Report each address once, when its requests in the window reach the threshold."""
-        if ev.time is None:
+        if ev.time is None or ev.ip == "-":     # "-": all clients that the log does not name
             return []
         st.times.append(ev.time)
         now = ev.time.timestamp()
@@ -360,7 +465,7 @@ class LogAnalyzer:
                            f"{self.burst_window}s — burst scanning.")]
 
     def _check_logins(self, ev: LogEvent) -> List[Finding]:
-        if ev.challenge:
+        if ev.challenge or ev.ip == "-":
             return []
         tries, addresses = self._logins.feed(ev.ip, ev.time, ev.method, ev.path, ev.status)
         hours, new = f"{self._logins.window / 3600:g} h", []
@@ -395,7 +500,7 @@ class LogAnalyzer:
 
     def aggregates(self, ip: str) -> List[Finding]:
         """What the requests of one address add up to so far."""
-        st, out = self._state.get(ip), []
+        st, out = self._state.get(ip) if ip != "-" else None, []
         if st and len(st.paths) >= self.enum_distinct_paths:
             out.append(Finding(
                 "recon", "path_enumeration", Severity.MEDIUM,

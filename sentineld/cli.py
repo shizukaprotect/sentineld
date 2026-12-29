@@ -416,7 +416,7 @@ def build_parser() -> argparse.ArgumentParser:
                           help="file with one such entry per line, # for comments (repeatable)")
     sub = p.add_subparsers(dest="command", required=True)
 
-    pl = sub.add_parser("logs", parents=[common, scoring, ignoring], help="analyze a web access log (Common, Combined, JSON, IIS or AWS load balancer)")
+    pl = sub.add_parser("logs", parents=[common, scoring, ignoring], help="analyze a web access log (the usual formats are recognised by themselves)")
     pl.add_argument("access_log", help="path to access log, also rotated and compressed, or - for stdin")
     pl.add_argument("more_logs", nargs="*", metavar="more", help="further logs; they are read together, in order of time")
     pl.add_argument("--follow", action="store_true",
