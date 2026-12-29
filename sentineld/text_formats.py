@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from .log_formats import bare_address, is_address, parse_json, parse_time, split_balancer_request, split_request
 
@@ -53,6 +53,23 @@ def unescape_haproxy(value: str) -> str:
     return _HAPROXY_ESCAPE.sub(lambda m: chr(int(m[1], 16)), value)
 
 
+def _captured_headers(blocks: Iterable[str]) -> Tuple[str, Optional[str]]:
+    """(referrer, user agent). Which headers are captured is up to the administrator, and the log does not name them."""
+    referer, agent = "", None
+    others = []
+    for value in (unescape_haproxy(v) for block in blocks for v in block.split("|")):
+        if agent is None and _AGENT_LIKE.match(value):
+            agent = value
+        elif not referer and _LINK_LIKE.match(value):
+            referer = value
+        elif not _PLAIN_CAPTURE.match(value):
+            others.append(value)
+    # Neither the name of a site nor what a browser sends: whatever header it was, it has to be looked at.
+    if others and agent is None:
+        agent = others.pop(0)
+    return referer or (others[0] if others else ""), agent
+
+
 def _parse_haproxy(text: str) -> Optional[Parts]:
     head = _HAPROXY.match(text)
     if not head or not (is_address(head["client"]) or head["client"] == "unix"):
@@ -66,22 +83,7 @@ def _parse_haproxy(text: str) -> Optional[Parts]:
         start -= 1
     m = _HAPROXY_REQUEST.search(rest)
     request = m["request"] if m else rest[start + 1:]
-    referer, agent = "", None
-    others = []
-    # Which headers are captured is up to the administrator, and the log does not name them.
-    for block in _CAPTURED.findall(rest, 0, m.start("request") if m else start):
-        for value in map(unescape_haproxy, block.split("|")):
-            if agent is None and _AGENT_LIKE.match(value):
-                agent = value
-            elif not referer and _LINK_LIKE.match(value):
-                referer = value
-            elif not _PLAIN_CAPTURE.match(value):
-                others.append(value)
-    # Neither the name of a site nor what a browser sends: whatever header it was, it has to be looked at.
-    if others and agent is None:
-        agent = others.pop(0)
-    if others and not referer:
-        referer = others.pop(0)
+    referer, agent = _captured_headers(_CAPTURED.findall(rest, 0, m.start("request") if m else start))
     # What HAProxy could not read as HTTP is not in the log, so there is nothing to look at.
     target = ("", "-") if request == "<BADREQ>" else split_balancer_request(unescape_haproxy(request))
     return _parts(bare_address(head["client"]), parse_time(head["time"]), target,

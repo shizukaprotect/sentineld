@@ -61,6 +61,7 @@ _WITHOUT_SPACES = re.compile(r"\S+ \S+ HTTP/[\d.]+$")
 _STATUS_AGAIN = re.compile(r' HTTP/[\d.]+"\s+\d{3}\s+(?:\d+|-)(?:\s|$)')
 _MORE_FIELDS = re.compile(r'(?:\s+(?:"(?:[^"\\]|\\.)*"(?=\s|$)|[^\s"]\S*))*\s*$')
 _UNESCAPED_HEADERS = re.compile(r'\s+"(.*?)"\s+"(.*)')
+_NAME_AND_COLON = re.compile(r"(?!unix:$)\S*[^:\s]:$")        # not an address such as 2001:db8::
 # Several addresses in front: X-Forwarded-For, logged in place of the client's address.
 _ADDRESS_LIST = re.compile(r"((?:[^\s,]+,\s*)+)([^\s,]+)\s")
 _IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}$", re.ASCII)
@@ -198,9 +199,11 @@ _SITE_AND_LIST = re.compile(r'[A-Za-z][\w.-]{0,253}(?::\d{1,5})? (?:(?=[\da-fA-F
 
 def _parse_combined(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
     site = _SITE_AND_LIST.match(text)
-    if site:
-        inner = _parse_combined(text[site.end():], reader)
-        return {**inner, "forwarded": site[1] or inner.get("forwarded", "")} if inner else None
+    parts = _parse_common(text[site.end():] if site else text, reader)
+    return {**parts, "forwarded": site[1]} if parts and site and site[1] else parts
+
+
+def _parse_common(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
     m = _COMBINED.match(text)
     as_it_came = m is None
     m = m or _UNESCAPED.match(text)
@@ -213,7 +216,7 @@ def _parse_combined(text: str, reader: W3CReader) -> Optional[Dict[str, Any]]:
             return None
         ip = bare_address(ip)
     parts: Dict[str, Any] = {
-        "ip": ip, "time": parse_time(m["time"]), "status": int(m["status"]) if m["status"] != "-" else 0,
+        "ip": ip, "time": parse_time(m["time"]), "status": int(m["status"].replace("-", "0")),
         "size": int(m["size"]) if m["size"].isdecimal() else 0,
     }
     if _is_unclear(text, m, as_it_came):
@@ -258,7 +261,7 @@ def _client(text: str, first: str, second: str, reader: W3CReader) -> Tuple[str,
     if first.endswith(","):
         m = _ADDRESS_LIST.match(text)
         return (m[2] if is_address(m[2]) else "-", m[1].rstrip(", ")) if m else ("-", "")
-    if _HAPROXY_TIME.match(second) or first.endswith(":") and first != "unix:" and not is_address(first):   # HAProxy, Uvicorn
+    if _HAPROXY_TIME.match(second) or _NAME_AND_COLON.match(first):     # HAProxy, Uvicorn
         return "", ""
     if is_address(first) and not (is_address(second) and (reader.host_first or bare_address(first) != first)):
         return first, ""
