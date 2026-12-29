@@ -153,8 +153,8 @@ def main() -> None:
     ap.add_argument("--sources", type=Path, required=True)
     ap.add_argument("--exclude", type=Path, action="append", default=[])
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--strengths", default="1,5,20", help="values of C to compare")
-    ap.add_argument("--false-alarms", type=float, default=0.001)
+    ap.add_argument("--strengths", default="1,5", help="values of C to compare")
+    ap.add_argument("--false-alarms", type=float, default=0.0007)
     args = ap.parse_args()
 
     t = tabulate(args.sources)

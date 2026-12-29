@@ -14,6 +14,9 @@ Ordinary text, code, addresses and user agents
   monperrus/crawler-user-agents 61fa5a22             MIT, Copyright (c) 2017 Martin Monperrus
   laravel/docs e53aa7b7                              MIT, Copyright (c) Taylor Otwell
   public-apis/public-apis 549fabe7                   MIT, Copyright (c) 2022 public-apis
+  octokit/webhooks aa80c24a (example payloads)       MIT, Copyright (c) 2018 Gregor Martynus
+  ada-url/url-dataset ef706519                       MIT or Apache-2.0, Copyright 2023 Ada authors
+  ua-parser/uap-core 73e7340c (user agents)          Apache-2.0, Copyright 2009 Google Inc.
   lerocha/chinook-database 7f677725                  MIT, Copyright (c) 2008-2024 Luis Rocha
   joke2k/faker a96131c9 (names and words)            MIT, Copyright (c) 2012 Daniele Faraglia
   rust-lang/book 0dc9b6b2                            MIT or Apache-2.0
@@ -25,6 +28,11 @@ Ordinary text, code, addresses and user agents
   tldr-pages/tldr a1ee2fd1                           CC BY 4.0, the tldr-pages team and contributors
   reactjs/tr.react.dev 18584643 (documentation)      CC BY 4.0, the project's contributors
   reactjs/es.react.dev e91a76a9 (documentation)      CC BY 4.0, the project's contributors
+  github/docs 4810584f (documentation)               CC BY 4.0, Copyright 2026 GitHub
+  kubernetes/website 9a877df6 (Spanish pages)        CC BY 4.0, The Kubernetes Authors
+  PolyAI-LDN/task-specific-datasets 57ec275d         CC BY 4.0, PolyAI (Banking77)
+  clinc/oos-eval 828f8093                            CC BY 3.0, Clinc, Inc.
   vuejs/docs f66b5825                                CC BY 4.0, Yuxi (Evan) You and contributors
 
 CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+CC BY 3.0: https://creativecommons.org/licenses/by/3.0/

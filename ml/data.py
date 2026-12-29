@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import csv
 import json
 import random
 import re
@@ -97,6 +98,8 @@ _DOCS = {       # folder -> (group, file pattern)
     "django_django": ("django", "docs/**/*.txt"),
     "github_gitignore": ("gitignore", "**/*.gitignore"),
     "lerocha_chinook-database": ("chinook", "**/*.sql"),
+    "github_docs": ("github", "content/**/*.md"),
+    "kubernetes_website": ("kubernetes", "content/es/**/*.md"),
 }
 _SPAN = re.compile(r"`([^`\n]{2,200})`")
 _LINK = re.compile(r"https?://[^\s<>\"'`)\]]{4,300}")
@@ -125,10 +128,38 @@ def documents(sources: Path, per_kind: int = 4000) -> Iterator[Value]:
                 yield Value(text, False, kind, group)
 
 
+def _strings(node: object) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, (dict, list)):
+        for child in node.values() if isinstance(node, dict) else node:
+            yield from _strings(child)
+
+
+def messages(sources: Path, per_kind: int = 6000) -> Iterator[Value]:
+    """What people type into a field, and what programs send: questions, JSON and addresses."""
+    found: Dict[Tuple[str, str], List[str]] = {("addresses", "url"): _lines(sources / "ada-url_url-dataset/out.txt")}
+    for name in ("train", "test"):
+        with open(sources / f"PolyAI-LDN_task-specific-datasets/banking_data/{name}.csv", encoding="utf-8", newline="") as fh:
+            found.setdefault(("banking", "question"), []).extend(row["text"] for row in csv.DictReader(fh))
+    intents = json.loads((sources / "clinc_oos-eval/data/data_full.json").read_text(encoding="utf-8"))
+    found["clinc", "question"] = [row[0] for rows in intents.values() for row in rows]
+    for path in sorted((sources / "octokit_webhooks/payload-examples").rglob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        found.setdefault(("octokit", "json"), []).extend([" ".join(text.split()), *_strings(json.loads(text))])
+    for (group, kind), values in found.items():
+        for text in _sample(list(dict.fromkeys(v for v in values if 3 < len(v) < 5000)), per_kind, group + kind):
+            yield Value(text, False, kind, group)
+
+
 def user_agents(sources: Path) -> Iterator[Value]:
     crawlers = json.loads((sources / "monperrus_crawler-user-agents/crawler-user-agents.json").read_text(encoding="utf-8"))
     for text in dict.fromkeys(i for entry in crawlers for i in entry.get("instances", [])):
         yield Value(text, False, "agent", "crawlers")
+    known = [m for path in sorted((sources / "ua-parser_uap-core").rglob("*.yaml"))
+             for m in re.findall(r"user_agent_string:\s*['\"]?(.+?)['\"]?\s*$", path.read_text(encoding="utf-8"), re.MULTILINE)]
+    for text in _sample(list(dict.fromkeys(known)), 4000, "uap"):
+        yield Value(text, False, "agent", "uap")
     folder = sources / "danielmiessler_SecLists/Fuzzing/User-Agents/software-name"
     browsers = [line for path in sorted(folder.glob("*.txt")) for line in _lines(path)[:20]]
     for text in _sample(list(dict.fromkeys(browsers)), 4000, "agents"):
@@ -256,5 +287,5 @@ def made(sources: Path, count: int, seed: int = 1) -> Iterator[Value]:
 
 
 def collect(sources: Path) -> Tuple[List[Value], List[Value]]:
-    ordinary = [*documents(sources), *user_agents(sources), *made(sources, 2500)]
+    ordinary = [*documents(sources), *messages(sources), *user_agents(sources), *made(sources, 2500)]
     return list(attacks(sources)), ordinary
