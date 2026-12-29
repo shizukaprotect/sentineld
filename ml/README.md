@@ -23,7 +23,8 @@ data is in this repository.
   tools under the GPL, lists of names or of paths to look up, comments, and plain file paths, which
   look the same when they are harmless.
 - **Ordinary values:** paragraphs, code, single lines and links from the documentation of several
-  projects, in English, Turkish and other languages, and user agents.
+  projects, in English, Turkish, Spanish and other languages, questions that customers ask, JSON that a
+  service sends, addresses of real sites, and user agents.
 - **Made values:** `data.py` makes names, addresses, searches, file names, links, JSON, cookies,
   tokens, arithmetic, markup and code. They are trained on but never used to measure anything.
 
@@ -37,7 +38,7 @@ python3 -m pytest -q tests/test_ml.py
 
 This needs numpy, scipy and scikit-learn (1.9 was used). `unseen.txt` holds the attack values kept for the final
 measurement, one per line, with line breaks as spaces: HttpParams and `benchmarks/corpus`. Training attacks
-that share 60% of their features with one of them are dropped (2,485 of 12,289). Leave the
+that share 60% of their features with one of them are dropped (2,469 of 12,173). Leave the
 option out and the model learns from those too, but then those sets no longer measure it.
 
 The signatures decide which attacks count as missed and get more weight, so the result depends slightly on them. After a change to
@@ -47,25 +48,36 @@ The signatures decide which attacks count as missed and get more weight, so the 
 
 Five-fold cross-validation, in which a list or a project is never on both sides. An attack counts only if
 the signatures miss it and it is no near-duplicate of a training attack. The threshold is the
-lowest that reports at most 0.1% of the ordinary values, with large projects capped. Of
-three strengths of regularisation the one that finds most was kept.
+lowest that reports at most 0.07% of the ordinary values, with large projects capped. Of
+two strengths of regularisation the one that finds more was kept. A third, `C=20`, found 1.3 points more, but raised
+more false alarms on projects that are not in the training data, so it was dropped.
 
 | Validation, only values the signatures do not report | n | reported |
 |---|---:|---:|
-| XSS | 382 | 53% |
-| SQL injection | 270 | 51% |
-| XXE | 30 | 33% |
-| Path traversal | 167 | 23% |
-| Server-side includes | 70 | 21% |
-| Command injection | 74 | 14% |
-| NoSQL, LDAP and template injection | 16 | 1 value |
-| **All missed attacks** | 1009 | **41%** |
-| Paragraphs of text | 24,500 | 0.04% |
-| Paragraphs with code | 24,737 | 0.02% |
-| Single lines | 32,461 | 0.16% |
-| Short pieces of code | 7,891 | 0.38% |
-| Links | 16,778 | 0% |
-| User agents | 5,340 | 0% |
+| XSS | 321 | 49% |
+| SQL injection | 169 | 46% |
+| XXE | 27 | 26% |
+| Path traversal | 97 | 23% |
+| Command injection | 51 | 8% |
+| NoSQL, LDAP and template injection | 11 | 1 value |
+| **All missed attacks** | 676 | **39%** |
+| Paragraphs of text | 30,599 | 0.02% |
+| Paragraphs with code | 30,726 | 0.03% |
+| Single lines | 37,406 | 0.12% |
+| Short pieces of code | 9,587 | 0.31% |
+| Links and addresses | 27,196 | 1 value |
+| Questions, JSON, user agents | 12,591 | 0% |
+
+There are fewer missed attacks than for the first model (1,009), because the signatures now find many of them; those that are
+left are harder. On 90,524 ordinary values of projects that neither model was trained on, this one raises 76 false alarms and the
+first one 97. Of 1,356 requests of the CRS tests and of Nuclei (the halves that were read) that no signature reports, this one finds 62
+and the first one 63.
+
+## Why it is not on by default
+
+A threshold at which only 0.01% of the ordinary values are reported in the cross-validation finds 24% of the missed attacks on the
+public lists, but fewer than 2% of those 1,356 requests, which come from elsewhere. That is too little for the time it takes: ordinary
+text with a quote, a bracket or a slash in it has to be judged each time.
 
 Results on data that had no part in this are in [`benchmarks/README.md`](../benchmarks/README.md#with-the-trained-model).
 
@@ -76,6 +88,6 @@ Results on data that had no part in this are in [`benchmarks/README.md`](../benc
   itself, headers and other bodies are left to the signatures.
 - **Markup and code raise false alarms,** above all short pieces such as a lone tag.
 - **It can be avoided.** Enough harmless text around an attack lowers its score, and so does the middle of a long value.
-- **Many list entries are not attacks by themselves,** so 41% understates it a little and the labels are not clean.
+- **Many list entries are not attacks by themselves,** so 39% understates it a little and the labels are not clean.
 - **There is no production traffic in the data.** Try it on your own logs first. Leave out a noisy parameter with
   `--ignore "model/attack_like_value param=NAME"`.
