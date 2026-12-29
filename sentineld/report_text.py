@@ -172,6 +172,11 @@ TEXT: Dict[str, Dict[str, str]] = {
                  "and end the open sessions of that account.",
         "spray": "Logins were also refused to many different addresses while hardly any got in, which looks like guessing spread over many "
                  "addresses. Addresses that were refused at least once: {}.",
+        "login_tries": "Logins sent",
+        "likely": "These addresses probably guessed passwords too. The log does not say whether a login worked, so this is concluded from the "
+                  "answers and from what the address did next. Check that none of them is a program or an office of yours.",
+        "likely_spray": "Many different addresses sent logins to {} and probably hardly any got in, which looks like guessing spread over "
+                        "many addresses.",
         "login_do": "Turn on two-factor login, and slow down repeated tries.",
         "signs_table": "Scanners and automated visitors", "sign": "What was seen", "signs_note": "Search engines, monitoring and your own scripts can "
                                                                                            "be among them.",
@@ -181,7 +186,8 @@ TEXT: Dict[str, Dict[str, str]] = {
         "limit_log": "It knows only what the web server wrote into its log. That holds addresses of pages, but not what was sent in forms.",
         "limit_status": "Whether an attack worked cannot be read from a log for certain. A status such as 200 or 500 is only a hint.",
         "limit_miss": "It misses attacks and raises false alarms. A clean report is no proof of safety.",
-        "limit_login": "Refused logins are known by the status 401 or 403. A site that answers a wrong password with 200 hides them.",
+        "limit_login": "Only the status 401 or 403 says for certain that a login was refused. Where a site answers differently, password "
+                       "guessing is recognised by its signs, and some of it is missed.",
         "weak": "Requests with weak signs only, which are not counted as attempts here: {}.",
         "partial": "Log files that could not be read to their end, so part of the traffic is missing here: {}.",
         "unparsed": "Lines in an unknown format, which were not checked: {}.",
@@ -223,6 +229,11 @@ TEXT: Dict[str, Dict[str, str]] = {
                  "hesabın açık oturumlarını kapat.",
         "spray": "Çok sayıda farklı adresin girişi de reddedildi ve neredeyse hiçbiri giremedi; bu, birçok adrese yayılmış parola denemesine "
                  "benziyor. En az bir kez reddedilen adres sayısı: {}.",
+        "login_tries": "Giriş denemesi",
+        "likely": "Bu adresler de büyük olasılıkla parola denedi. Girişin başarılı olup olmadığı logda yazmaz; bu sonuç yanıtlardan ve "
+                  "adresin sonraki isteklerinden çıkarıldı. Aralarında kendi programın ya da bir ofisin olmadığından emin ol.",
+        "likely_spray": "Çok sayıda farklı adres {} sayfasında giriş denedi ve büyük olasılıkla neredeyse hiçbiri giremedi; bu, birçok "
+                        "adrese yayılmış parola denemesine benziyor.",
         "login_do": "İki adımlı girişi aç ve art arda denemeleri yavaşlat.",
         "signs_table": "Tarama araçları ve otomatik ziyaretçiler", "sign": "Ne görüldü", "signs_note": "Arama motorları, izleme servisleri ve kendi "
                                                                                                 "betiklerin de bunların arasında olabilir.",
@@ -232,7 +243,8 @@ TEXT: Dict[str, Dict[str, str]] = {
         "limit_log": "Yalnızca web sunucusunun loga yazdığını bilir. Logda sayfa adresleri vardır, formlarla gönderilenler yoktur.",
         "limit_status": "Bir saldırının işe yarayıp yaramadığı logdan kesin olarak anlaşılmaz. 200 ya da 500 gibi bir durum kodu yalnızca ipucudur.",
         "limit_miss": "Saldırı kaçırır ve yanlış alarm verir. Temiz bir rapor güvenlik kanıtı değildir.",
-        "limit_login": "Reddedilen girişler 401 veya 403 durum kodundan anlaşılır. Yanlış parolaya 200 dönen bir sitede görünmezler.",
+        "limit_login": "Bir girişin reddedildiğini kesin olarak yalnızca 401 veya 403 durum kodu gösterir. Başka yanıt veren sitelerde parola "
+                       "denemeleri belirtilerinden tanınır ve bir kısmı gözden kaçar.",
         "weak": "Yalnızca zayıf işaret taşıyan ve burada deneme sayılmayan istekler: {}.",
         "partial": "Sonuna kadar okunamayan log dosyaları, yani trafiğin bir kısmı burada yok: {}.",
         "unparsed": "Biçimi tanınmadığı için incelenmeyen satırlar: {}.",

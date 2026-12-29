@@ -182,7 +182,8 @@ def test_a_busy_site_is_not_a_spray():
 
 def test_a_forgetful_user_is_quiet():
     a = LogAnalyzer()
-    assert [f for day in range(30) for i in range(5) for f in a.feed_event(login("u", day * 1440 + i))] == []
+    assert [f for day in range(30) for i in range(5)
+            for f in a.feed_event(login("u", day * 1440 + i, 302 if i == 4 else 401))] == []
 
 
 def test_a_new_attack_is_reported_again():

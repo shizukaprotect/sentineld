@@ -36,6 +36,7 @@ _FROM_LOGS = {
     "recon/bare_or_missing_ua": _REQUEST, "recon/malformed_request": _REQUEST, "score/request_score": _REQUEST,
     "recon/request_burst": _ADDRESS, "recon/path_enumeration": _ADDRESS, "recon/fuzzing_404s": _ADDRESS,
     "auth/password_guessing": _ADDRESS, "auth/credential_spray": _ADDRESS,
+    "auth/likely_password_guessing": _ADDRESS, "auth/likely_credential_spray": _ADDRESS,
 }
 
 

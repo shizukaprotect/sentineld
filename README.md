@@ -220,6 +220,13 @@ made up by the client.
 Refused logins add up over 6 hours: 20 from one address is `password_guessing`; 20 addresses of which hardly any got in
 is `credential_spray`. Change this with `--login-window` and `--login-failures`.
 
+Many sites answer a wrong password with 200, or lead back to the login page. The log does not say then whether a login worked, so
+sentineld concludes it, and says so: `likely_password_guessing` and `likely_credential_spray`. An answer looks like a refusal if it is
+the login page once more, if its status is 400, 422 or 429, or if other visitors who got one of that size tried again, while those who
+got in went on to other pages. An address that logs in over and over without opening another page stands out too. Attempts add
+up over 14 days, so a few a day are noticed, also where they are answered with 401. If the attempts may just as well come from
+a program of yours, such as a monitoring check, the finding is `LOW`.
+
 ### A log format of your own
 
 If a text format is not recognised, name it the way your server's configuration does, as an Nginx `log_format` or an Apache
@@ -449,8 +456,12 @@ There is no production traffic in these numbers. Method, more data and what is m
 - **It misses things and raises false alarms.** A clean report is not proof of safety. Attack code quoted in a tutorial
   looks like an attack.
 - **Values are followed within one file,** and `correlator` matches by type, not by tracing a request.
-- **Logs:** AWS load balancers do not record the referrer. A refused login is recognised by status 401 or 403
-  (and on WordPress); a site that answers a wrong password with 200 hides it. Fewer than 20 tries in 6 hours go unnoticed.
+- **Logs:** AWS load balancers do not record the referrer. Password guessing is known for certain only from status
+  401 or 403 (and on WordPress) and otherwise concluded, which was
+  [tested with made-up visitors only](benchmarks/README.md#password-guessing-that-the-status-does-not-show). Fewer than 20 tries in 14 days
+  go unnoticed, as do attempts spread thinly over many addresses among many real logins. Where right and wrong passwords get answers
+  of one status and size, a guesser who opens a page after each try looks like a visitor. A login inside a shared address such as
+  `/graphql` is seen only if the URL names it.
 - **Responses:** only common languages and databases are recognised, and a leak inside a code sample counts as `LOW`.
 - **Log formats:** some servers write quotes and spaces as the visitor sent them, for example Envoy and Traefik. If that makes
   a line ambiguous, it is searched for attacks, but its status is not used. For Azure Front Door, the client is
